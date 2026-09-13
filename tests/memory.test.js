@@ -14,7 +14,7 @@ import {
     normalizeApiBaseUrl,
     resolveContextLimit,
     validateExactExcerpts,
-    validateTransaction,
+    validateTransaction as validateRawTransaction,
 } from '../memory.js';
 import {
     buildChangeDetectionPrompt,
@@ -22,6 +22,13 @@ import {
     buildRelevantInjection,
     FINAL_COMPLIANCE_REMINDER,
 } from '../prompts.js';
+
+// Supply an explicit source-evidence fixture for the original transaction behavior tests.
+function validateTransaction(args) {
+    return validateRawTransaction({ ...args, assistantMessage: '剧情明确确认持久变化已经完成。',
+        rawOperations: args.rawOperations.map(op => ({ reason: '已完成变化', evidence: '剧情明确确认持久变化已经完成。',
+            change_kind: 'completed_transition', user_evidence: '', ...op })) });
+}
 
 function assistant(mes, sendDate = '1') {
     return { mes, send_date: sendDate, name: '角色', is_user: false, is_system: false };

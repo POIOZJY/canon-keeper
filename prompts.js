@@ -103,8 +103,9 @@ export const CHANGE_DETECTION_SCHEMA = {
                         old_text: { type: 'string' },
                         new_text: { type: 'string' },
                         reason: { type: 'string' },
+                        canon_quote: { type: 'string' },
                     },
-                    required: ['old_text', 'new_text', 'reason'],
+                    required: ['old_text', 'new_text', 'reason', 'canon_quote'],
                 },
             },
             operations: {
@@ -122,8 +123,11 @@ export const CHANGE_DETECTION_SCHEMA = {
                         explicitness: { type: 'number', minimum: 0, maximum: 1 },
                         durability: { type: 'number', minimum: 0, maximum: 1 },
                         future_importance: { type: 'number', minimum: 0, maximum: 1 },
+                        evidence: { type: 'string' },
+                        user_evidence: { type: 'string' },
+                        change_kind: { type: 'string', enum: ['completed_transition', 'explicit_user_instruction', 'established_fact'] },
                     },
-                    required: ['type', 'old_text', 'new_text', 'text', 'reason', 'explicitness', 'durability', 'future_importance'],
+                    required: ['type', 'old_text', 'new_text', 'text', 'reason', 'explicitness', 'durability', 'future_importance', 'evidence', 'user_evidence', 'change_kind'],
                 },
             },
             summary: { type: 'string' },
@@ -145,11 +149,20 @@ B. 最新正文是否描写了真实完成、应当写回长期设定的持久�
 5. 只有正文明确表明变化已经完成，并且它属于合理推进而不是模型失误，才能修改长期设定。不得依靠推论补全。
 6. 一轮可以同时包含需要修正的正文错误和合法的长期变化，两项必须分别报告。
 
+【逐字证据门槛】
+- 每项 operations 必须提供 evidence：从最新正文逐字复制至少 4 字、最多 1000 字的完整证据，保留条件、否定、时间、例外和前后状态。
+- change_kind 只能是 completed_transition（正文明确完成的持久过渡）、explicit_user_instruction（用户明确要求且正文已完成）或 established_fact（明确且持久的新事实，仅允许新增）。
+- explicit_user_instruction 还必须提供 user_evidence，逐字复制对应用户指令；其他类型 user_evidence 填空字符串。
+- replace_exact/remove_exact 必须有明确过渡或已落实的用户指令。单纯相反断言不能作为过渡证据。
+- reason 必须解释从哪个旧状态到哪个新状态，以及为什么不是临时状态或正文错误。缺少证据就不提出操作，不用自评分替代证据。
+- 正文纠错与事实变化同时出现时，变化证据必须在纠错后的正文中仍成立。
+
 【正文一致性与最小纠错】
 - consistency 为 consistent 或 violation。
 - violation 时，body_edits 只提供修复冲突所必需的精确最小替换；old_text 必须逐字复制最新正文中唯一存在的连续原文。
 - new_text 保持原有文风、叙述视角、长度和剧情，只修复违反长期设定的部分。禁止借机润色、续写、总结或改写无关文字。
-- consistent 时 body_edits 必须为空数组。
+- 每项 body_edits 必须提供 canon_quote，逐字引用被违反的设定依据。
+- consistent 时 body_edits 必须为空数组；无法安全最小纠错的 violation 也允许空数组，在 summary 解释问题。
 
 【修改已有内容】
 - old_text 必须逐字复制当前设定中唯一存在的连续原文。
@@ -170,12 +183,12 @@ B. 最新正文是否描写了真实完成、应当写回长期设定的持久�
 {"consistency":"consistent","canon_result":"no_change","body_edits":[],"operations":[],"summary":"没有冲突或长期变化"}
 
 正文写错但设定没有改变时示例：
-{"consistency":"violation","canon_result":"no_change","body_edits":[{"old_text":"正文中唯一存在的错误原文","new_text":"只修正冲突后的文字","reason":"违反的设定"}],"operations":[],"summary":"正文错误，不能写回设定"}
+{"consistency":"violation","canon_result":"no_change","body_edits":[{"old_text":"正文中唯一存在的错误原文","new_text":"只修正冲突后的文字","reason":"违反的设定","canon_quote":"被违反的设定原文"}],"operations":[],"summary":"正文错误，不能写回设定"}
 
 operations 仅在 canon_result 为 changes 时使用，可包含：
-- {"type":"replace_exact","old_text":"原文","new_text":"最小修改后的文字","text":"","reason":"依据","explicitness":1,"durability":1,"future_importance":1}
-- {"type":"remove_exact","old_text":"要删除的精确原文","new_text":"","text":"","reason":"依据","explicitness":1,"durability":1,"future_importance":1}
-- {"type":"add_long_term_fact","old_text":"","new_text":"","text":"新增的一句长期事实","reason":"依据","explicitness":0.95,"durability":0.95,"future_importance":0.95}
+- {"type":"replace_exact","old_text":"原文","new_text":"最小修改后的文字","text":"","reason":"依据","explicitness":1,"durability":1,"future_importance":1,"evidence":"最新正文中的完整逐字证据","user_evidence":"","change_kind":"completed_transition"}
+- {"type":"remove_exact","old_text":"要删除的精确原文","new_text":"","text":"","reason":"依据","explicitness":1,"durability":1,"future_importance":1,"evidence":"最新正文中的完整逐字证据","user_evidence":"","change_kind":"completed_transition"}
+- {"type":"add_long_term_fact","old_text":"","new_text":"","text":"新增的一句长期事实","reason":"依据","explicitness":0.95,"durability":0.95,"future_importance":0.95,"evidence":"最新正文中的完整逐字证据","user_evidence":"","change_kind":"completed_transition"}
 
 不要为了凑结果而修改。宁可报告没有变化，也不要把正文错误、不确定内容或短期状态写入长期设定。
 `.trim();
@@ -184,10 +197,10 @@ export const RELEVANCE_SELECTION_PROMPT = `
 你是 Canon Keeper 的生成前检索器。请根据用户最新消息和最近剧情，从完整长期设定中找出下一段正文直接相关或会产生间接影响的原文。
 
 规则：
-1. excerpts 中的每一项必须逐字复制自长期设定，是其中连续存在的原文；禁止改写、总结、纠错或补字。
+1. excerpts 中的每一项必须逐字复制自长期设定，优先选择完整段落，保留条件、否定、时间和例外；禁止改写、总结、纠错或补字。程序会扩展到段落边界。分处不同段落的前提、定义、条件和例外必须一并选择。
 2. 同时关注实体、身份、数量、关系、所属、地点、状态、能力、限制、否定、时间、条件、例外和因果。
 3. 不只匹配名字；还要检索会影响人物出现与缺席、行为反应、环境、事件结果和叙述暗示的约束。
-4. 最多选择 12 段。没有相关内容时返回空数组。summary 只说明选择依据，不会注入正文。
+4. 最多选择 12 段，返回摘录总长度不超过 1200 字符。没有相关内容时返回空数组。summary 只说明选择依据，不会注入正文。
 
 只输出 JSON：{"excerpts":["逐字原文"],"summary":"简短依据"}
 `.trim();
@@ -205,7 +218,7 @@ export const CONFLICT_SCAN_PROMPT = `
 `.trim();
 
 export function buildInjectionPrompt(memoryText) {
-    return MAIN_MEMORY_PROMPT.replace(MEMORY_PLACEHOLDER, String(memoryText ?? '').trim());
+    return MAIN_MEMORY_PROMPT.replace(MEMORY_PLACEHOLDER, () => String(memoryText ?? '').trim());
 }
 
 export function buildChangeDetectionPrompt({ memoryText, userMessage, assistantMessage }) {

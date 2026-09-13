@@ -1,5 +1,6 @@
-export const STATE_VERSION = 2;
+export const STATE_VERSION = 3;
 export const AUTO_SECTION_TITLE = '【剧情确认的长期补充】';
+let idSequence = 0;
 
 const DEFAULTS = Object.freeze({
     version: STATE_VERSION,
@@ -17,6 +18,8 @@ const DEFAULTS = Object.freeze({
     relevance: null,
     conflictReport: null,
     updatedAt: 0,
+    serial: 0,
+    corrections: [],
 });
 
 export function createEmptyState() {
@@ -40,6 +43,8 @@ export function normalizeState(raw) {
     state.relevance = state.relevance && typeof state.relevance === 'object' ? state.relevance : null;
     state.conflictReport = state.conflictReport && typeof state.conflictReport === 'object' ? state.conflictReport : null;
     state.updatedAt = Number(state.updatedAt) || 0;
+    state.serial = Number(state.serial) || 0;
+    state.corrections = Array.isArray(state.corrections) ? state.corrections.filter(Boolean).slice(-20) : [];
     return state;
 }
 
@@ -92,55 +97,55 @@ function normalizeFact(value) {
         .replace(/[\s，。！？、；：“”‘’（）()《》〈〉【】\-—…,.!?;:'"`]/g, '');
 }
 
-function isMinimalReplacement(oldText, newText) {
-    if (oldText.length <= 12) return true;
-
+function editSize(oldText, newText) {
     let prefix = 0;
-    const minLength = Math.min(oldText.length, newText.length);
-    while (prefix < minLength && oldText[prefix] === newText[prefix]) prefix += 1;
-
+    while (prefix < Math.min(oldText.length, newText.length) && oldText[prefix] === newText[prefix]) prefix++;
     let suffix = 0;
-    while (
-        suffix < minLength - prefix
-        && oldText[oldText.length - 1 - suffix] === newText[newText.length - 1 - suffix]
-    ) suffix += 1;
-
-    const preserved = prefix + suffix;
-    const changedOld = oldText.length - preserved;
-    const changedNew = newText.length - preserved;
-    return preserved >= Math.floor(minLength * 0.4)
-        && changedOld <= Math.max(80, Math.ceil(oldText.length * 0.6))
-        && changedNew <= Math.max(80, Math.ceil(newText.length * 0.6));
+    while (suffix < Math.min(oldText.length, newText.length) - prefix
+        && oldText.at(-1 - suffix) === newText.at(-1 - suffix)) suffix++;
+    return oldText.length + newText.length - 2 * (prefix + suffix);
 }
 
-export function applyBodyEdits(body, rawEdits) {
+function isMinimalReplacement(oldText, newText) {
+    return Boolean(newText)
+        && Math.abs(newText.length - oldText.length) <= Math.max(4, Math.ceil(oldText.length * 0.25))
+        && editSize(oldText, newText) <= Math.max(4, Math.min(80, Math.ceil(Math.max(oldText.length, newText.length) * 0.65)));
+}
+
+export function applyBodyEdits(body, rawEdits, { memoryText } = {}) {
     const original = String(body ?? '');
     const edits = Array.isArray(rawEdits) ? rawEdits : [];
     const errors = [];
-    if (edits.length > 6) errors.push('正文修正数量超过上限');
-    let value = original;
-
+    const replacements = [];
+    let budget = 0;
+    if (!edits.length || edits.length > 6) errors.push('正文修正数量不合格');
     for (const raw of edits.slice(0, 6)) {
         const oldText = String(raw?.old_text ?? '');
         const newText = String(raw?.new_text ?? '');
-        if (!oldText || oldText.length > 600 || newText.length > 900 || oldText === newText) {
-            errors.push('正文修正文本为空、未变化或过长');
+        const start = original.indexOf(oldText);
+        if (!oldText || oldText.length > 600 || newText.length > 900 || oldText === newText
+            || countExact(original, oldText) !== 1 || !isMinimalReplacement(oldText, newText)) {
+            errors.push('正文修正必须是唯一原文的精确最小替换');
             continue;
         }
-        if (countExact(value, oldText) !== 1) {
-            errors.push('正文修正原文不存在或出现多次');
+        if (memoryText !== undefined && (!raw.canon_quote || !String(memoryText).includes(raw.canon_quote))) {
+            errors.push('正文纠错缺少逐字设定依据');
             continue;
         }
-        if (!isMinimalReplacement(oldText, newText)) {
-            errors.push('正文修正不是最小替换');
+        if (replacements.some(item => start < item.end && start + oldText.length > item.start)) {
+            errors.push('正文修正范围重叠');
             continue;
         }
-        value = value.replace(oldText, newText);
+        budget += editSize(oldText, newText);
+        replacements.push({ start, end: start + oldText.length, newText });
     }
-
-    return errors.length || value === original
-        ? { value: original, applied: false, errors: errors.length ? errors : ['没有有效正文修正'] }
-        : { value, applied: true, errors: [] };
+    if (budget > Math.max(12, Math.min(160, Math.ceil(original.length * 0.15)))) errors.push('整轮正文改动过大');
+    if (errors.length) return { value: original, applied: false, errors };
+    let value = original;
+    for (const item of replacements.sort((a, b) => b.start - a.start)) {
+        value = value.slice(0, item.start) + item.newText + value.slice(item.end);
+    }
+    return { value, applied: value !== original, errors: [] };
 }
 
 export function validateExactExcerpts(memoryText, rawExcerpts, { maxItems = 12, maxChars = 5000 } = {}) {
@@ -149,10 +154,18 @@ export function validateExactExcerpts(memoryText, rawExcerpts, { maxItems = 12, 
     let total = 0;
     for (const raw of Array.isArray(rawExcerpts) ? rawExcerpts : []) {
         const excerpt = String(raw ?? '').trim();
-        if (!excerpt || excerpt.length > 800 || !memory.includes(excerpt) || excerpts.includes(excerpt)) continue;
-        if (excerpts.length >= maxItems || total + excerpt.length > maxChars) break;
-        excerpts.push(excerpt);
-        total += excerpt.length;
+        if (!excerpt || !memory.includes(excerpt)) continue;
+        // Expand to whole paragraphs: conditions and exceptions may follow a sentence.
+        // Ambiguous occurrences are not strengthened without a unique location.
+        if (countExact(memory, excerpt) !== 1) continue;
+        const start = memory.indexOf(excerpt);
+        const left = memory.lastIndexOf('\n', start - 1) + 1;
+        const nextLine = memory.indexOf('\n', start + excerpt.length);
+        const expanded = memory.slice(left, nextLine < 0 ? memory.length : nextLine).trim();
+        if (!expanded || expanded.length > maxChars || excerpts.includes(expanded)) continue;
+        if (excerpts.length >= maxItems || total + expanded.length > maxChars) continue;
+        excerpts.push(expanded);
+        total += expanded.length;
     }
     return excerpts;
 }
@@ -162,14 +175,17 @@ export function addRevision(state, text, { kind = 'snapshot', note = '', sourceF
     state.revisions = Array.isArray(state.revisions) ? state.revisions : [];
     const value = String(text ?? '');
     const previous = state.revisions[state.revisions.length - 1];
-    if (previous?.text === value) return previous;
+    const snapshot = snapshotState(state);
+    const signature = snapshot => snapshot ? JSON.stringify({ ...snapshot, analyzed: undefined }) : '';
+    if (previous?.text === value && signature(previous.snapshot) === signature(snapshot)) return previous;
     const revision = {
-        id: `rev-${Date.now()}-${hashText(`${kind}:${value}:${state.revisions.length}`)}`,
+        id: `rev-${Date.now()}-${++idSequence}`,
         at: Date.now(),
         kind,
         note: String(note).slice(0, 300),
         sourceFingerprint: String(sourceFingerprint ?? ''),
         text: value,
+        snapshot,
     };
     state.revisions.push(revision);
     state.revisions = state.revisions.slice(-20);
@@ -181,6 +197,7 @@ export function normalizeApiBaseUrl(value) {
     if (!input) return '';
     const url = new URL(input);
     if (!['http:', 'https:'].includes(url.protocol)) throw new Error('API URL 必须使用 http 或 https');
+    if (url.username || url.password) throw new Error('请在密钥框填写认证信息，不要把密钥写进 URL');
     url.hash = '';
     url.search = '';
     url.pathname = url.pathname
@@ -225,6 +242,7 @@ function locateExact(materialized, oldText) {
 }
 
 function applyOperation(materialized, operation, sourceFingerprint) {
+    if (!operation || !['replace_exact', 'remove_exact', 'add_long_term_fact'].includes(operation.type)) return { ok: false, error: '无效事务操作', value: materialized };
     const next = cloneMaterialized(materialized);
 
     if (operation.type === 'add_long_term_fact') {
@@ -246,9 +264,9 @@ function applyOperation(materialized, operation, sourceFingerprint) {
     const replacement = operation.type === 'remove_exact' ? '' : String(operation.new_text ?? '');
 
     if (target.kind === 'user') {
-        next.userText = next.userText.replace(oldText, replacement);
+        next.userText = next.userText.replace(oldText, () => replacement);
     } else {
-        next.additions[target.index].text = next.additions[target.index].text.replace(oldText, replacement);
+        next.additions[target.index].text = next.additions[target.index].text.replace(oldText, () => replacement);
         if (!next.additions[target.index].text.trim()) next.additions.splice(target.index, 1);
     }
     return { ok: true, value: next };
@@ -260,8 +278,15 @@ export function materializeState(stateInput, activeFingerprints = new Set()) {
     const appliedTransactionIds = [];
     const skipped = [];
 
-    for (const transaction of state.transactions) {
+    const ranks = new Map([...activeFingerprints].map((fingerprint, index) => [fingerprint, index]));
+    const ordered = [...state.transactions].sort((a, b) => (ranks.get(a.sourceFingerprint) ?? Infinity) - (ranks.get(b.sourceFingerprint) ?? Infinity));
+    for (const transaction of ordered) {
         if (!activeFingerprints.has(transaction.sourceFingerprint)) continue;
+        if (!Array.isArray(transaction.operations) || (transaction.dependsOn !== undefined
+            && (!Array.isArray(transaction.dependsOn) || transaction.dependsOn.some(id => !appliedTransactionIds.includes(id))))) {
+            skipped.push({ transactionId: transaction.id, error: '依赖事务已撤回，需要重查' });
+            continue;
+        }
         let candidate = cloneMaterialized(value);
         let valid = true;
         for (const operation of transaction.operations ?? []) {
@@ -295,6 +320,7 @@ export function formatEffectiveMemory(materialized) {
 function sanitizeOperation(raw, index) {
     if (!raw || typeof raw !== 'object') return null;
     const type = String(raw.type ?? '');
+    const evidence = { evidence: String(raw.evidence ?? ''), user_evidence: String(raw.user_evidence ?? ''), change_kind: String(raw.change_kind ?? '') };
     const reason = String(raw.reason ?? '').trim().slice(0, 300);
     if (type === 'replace_exact') {
         return {
@@ -303,10 +329,11 @@ function sanitizeOperation(raw, index) {
             old_text: String(raw.old_text ?? ''),
             new_text: String(raw.new_text ?? ''),
             reason,
+            ...evidence,
         };
     }
     if (type === 'remove_exact') {
-        return { id: `op-${index}`, type, old_text: String(raw.old_text ?? ''), reason };
+        return { id: `op-${index}`, type, old_text: String(raw.old_text ?? ''), reason, ...evidence };
     }
     if (type === 'add_long_term_fact') {
         return {
@@ -317,12 +344,13 @@ function sanitizeOperation(raw, index) {
             explicitness: Number(raw.explicitness),
             durability: Number(raw.durability),
             future_importance: Number(raw.future_importance),
+            ...evidence,
         };
     }
     return null;
 }
 
-export function validateTransaction({ state: stateInput, activeFingerprints, sourceFingerprint, sourceIndex, rawOperations }) {
+export function validateTransaction({ state: stateInput, activeFingerprints, sourceFingerprint, sourceIndex, rawOperations, assistantMessage = '', userMessage = '' }) {
     const state = normalizeState(stateInput);
     const errors = [];
     const providedOperations = Array.isArray(rawOperations) ? rawOperations : [];
@@ -335,13 +363,25 @@ export function validateTransaction({ state: stateInput, activeFingerprints, sou
     let materialized = materializeState(state, activeFingerprints);
     const accepted = [];
     let additionCount = 0;
+    let changedChars = 0;
+    const dependsOn = [...materialized.appliedTransactionIds];
 
     for (const operation of operations) {
+        const kinds = operation.type === 'add_long_term_fact'
+            ? ['completed_transition', 'explicit_user_instruction', 'established_fact']
+            : ['completed_transition', 'explicit_user_instruction'];
+        if (!operation.reason || operation.evidence.trim().length < 4 || operation.evidence.length > 1000
+            || !String(assistantMessage).includes(operation.evidence) || !kinds.includes(operation.change_kind)
+            || (operation.change_kind === 'explicit_user_instruction'
+                && (operation.user_evidence.trim().length < 2 || !String(userMessage).includes(operation.user_evidence)))) {
+            errors.push('变化缺少最新正文中的逐字证据或合法变化类型');
+            continue;
+        }
         if (operation.type === 'add_long_term_fact') {
             additionCount += 1;
             const scores = [operation.explicitness, operation.durability, operation.future_importance];
             const additionChars = materialized.additions.reduce((sum, item) => sum + item.text.length, 0);
-            const additionBudget = Math.max(240, Math.floor(materialized.userText.length * state.additionRatio));
+            const additionBudget = Math.floor(materialized.userText.length * state.additionRatio);
             if (!state.allowAdditions) errors.push('已关闭自动新增');
             else if (additionCount > 1) errors.push('每轮最多新增一条');
             else if (operation.text.length < 4 || operation.text.length > 180 || /[\r\n]/.test(operation.text)) errors.push('新增事实长度或格式不合格');
@@ -376,6 +416,12 @@ export function validateTransaction({ state: stateInput, activeFingerprints, sou
                 continue;
             }
         }
+        changedChars += operation.type === 'remove_exact' ? oldText.length : editSize(oldText, operation.new_text);
+        if ((operation.type === 'remove_exact' && oldText.length > 80)
+            || changedChars > Math.max(12, Math.min(120, Math.ceil(state.baselineText.length * 0.15)))) {
+            errors.push('整轮设定改动过大');
+            continue;
+        }
         const result = applyOperation(materialized, operation, sourceFingerprint);
         if (result.ok) {
             accepted.push(operation);
@@ -391,9 +437,10 @@ export function validateTransaction({ state: stateInput, activeFingerprints, sou
     });
     return {
         transaction: {
-            id: `tx-${sourceFingerprint}-${now}`,
+            id: `tx-${sourceFingerprint}-${now}-${++idSequence}`,
             sourceFingerprint,
             sourceIndex,
+            dependsOn,
             createdAt: now,
             operations: accepted,
         },
@@ -458,4 +505,67 @@ export function resolveContextLimit(ctx = {}) {
         return chatCompletionLimit;
     }
     return Number.isFinite(genericLimit) && genericLimit > 0 ? genericLimit : 0;
+}
+
+
+export function snapshotState(state) {
+    return structuredClone({ baselineText: state.baselineText, transactions: state.transactions,
+        analyzed: state.analyzed, corrections: state.corrections ?? [] });
+}
+
+export function restoreRevision(state, revision) {
+    if (revision.snapshot) Object.assign(state, structuredClone(revision.snapshot));
+    else Object.assign(state, { baselineText: revision.text, transactions: [], analyzed: [], corrections: [] });
+    state.relevance = null;
+    state.conflictReport = null;
+}
+
+export function rebaseState(state, text, activeFingerprints) {
+    const current = materializeState(state, activeFingerprints);
+    // Preserve confirmed additions and their source links while accepting manual user text.
+    state.baselineText = String(text);
+    state.transactions = current.additions.map((item, index) => ({
+        id: `rebased-${Date.now()}-${index}`, sourceFingerprint: item.sourceFingerprint,
+        sourceIndex: state.transactions.find(tx => tx.sourceFingerprint === item.sourceFingerprint)?.sourceIndex ?? 0,
+        operations: [{ type: 'add_long_term_fact', id: item.id, text: item.text, reason: item.reason }],
+    }));
+    state.relevance = null;
+    state.conflictReport = null;
+}
+
+export function parseBackup(payload) {
+    if (!payload || payload.schema !== 'canon_keeper_state' || !payload.state
+        || ![2, STATE_VERSION].includes(payload.state.version)) throw new Error('不是受支持的 Canon Keeper 备份');
+    const raw = payload.state;
+    const checkCore = value => {
+        if (!value || typeof value.baselineText !== 'string' || value.baselineText.length > 1000000
+            || !Array.isArray(value.transactions) || !Array.isArray(value.analyzed)) throw new Error('备份状态格式无效');
+        for (const tx of value.transactions) {
+            if (!tx || typeof tx.id !== 'string' || typeof tx.sourceFingerprint !== 'string'
+                || !Array.isArray(tx.operations) || !tx.operations.length || tx.operations.length > 4
+                || (tx.dependsOn !== undefined && (!Array.isArray(tx.dependsOn) || tx.dependsOn.some(id => typeof id !== 'string')))) throw new Error('备份事务格式无效');
+            for (const op of tx.operations) {
+                if (!op || !['replace_exact', 'remove_exact', 'add_long_term_fact'].includes(op.type)
+                    || (op.type === 'add_long_term_fact' ? typeof op.text !== 'string' || !op.text.trim()
+                        : typeof op.old_text !== 'string' || !op.old_text || (op.type === 'replace_exact' && typeof op.new_text !== 'string'))) throw new Error('备份操作格式无效');
+            }
+        }
+        if (value.analyzed.some(item => !item || typeof item.fingerprint !== 'string')) throw new Error('备份检查记录无效');
+        if (value.corrections !== undefined && (!Array.isArray(value.corrections) || value.corrections.some(item => !item
+            || typeof item.id !== 'string' || typeof item.before !== 'string' || typeof item.after !== 'string'
+            || typeof item.afterFingerprint !== 'string'))) throw new Error('备份纠错记录无效');
+        for (const correction of value.corrections ?? []) {
+            if (correction.priorTransactions !== undefined) checkCore({ baselineText: '', transactions: correction.priorTransactions, analyzed: [] });
+        }
+    };
+    checkCore(raw);
+    if (raw.revisions !== undefined && (!Array.isArray(raw.revisions) || raw.revisions.some(item => !item
+        || typeof item.id !== 'string' || typeof item.text !== 'string'))) throw new Error('备份版本记录无效');
+    for (const revision of raw.revisions ?? []) if (revision.snapshot) checkCore(revision.snapshot);
+    const state = normalizeState(structuredClone(raw));
+    // Relevance/conflict reports are ephemeral and must be revalidated locally.
+    state.relevance = null;
+    state.conflictReport = null;
+    materializeState(state, new Set(state.transactions.map(tx => tx.sourceFingerprint)));
+    return state;
 }

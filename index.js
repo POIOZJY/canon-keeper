@@ -1,5 +1,8 @@
 import {
     addRevision,
+    parseBackup,
+    rebaseState,
+    restoreRevision,
     applyBodyEdits,
     createEmptyState,
     formatEffectiveMemory,
@@ -45,7 +48,16 @@ const POSITION_IN_CHAT = 1;
 const ROLE_SYSTEM = 0;
 const INJECTION_DEPTH = 0;
 
-let pendingAssistantIndex = null;
+const pendingAssistants = new Map();
+const stateOwners = new WeakMap();
+const drafts = new Map();
+let chatEpoch = 0;
+let pluginRequestDepth = 0;
+let activeController = null;
+let outgoingDiagnostic = null;
+let generationActive = false;
+let drainTimer = null;
+let tokenDisplaySerial = 0;
 let analysisRunning = false;
 let preflightRunning = false;
 let workQueue = Promise.resolve();
@@ -58,7 +70,22 @@ function context() {
 }
 
 function hasOpenChat(ctx = context()) {
-    return Boolean(ctx.groupId) || ctx.characterId !== undefined;
+    return Boolean(ctx.groupId) || (ctx.characterId !== undefined && ctx.characterId !== null);
+}
+
+function chatKey(ctx = context()) {
+    return `${ctx.groupId ?? ''}:${ctx.characterId ?? ''}:${ctx.getCurrentChatId?.() ?? ''}`;
+}
+
+function captureScope() {
+    const ctx = context();
+    return { epoch: chatEpoch, metadata: ctx.chatMetadata, key: chatKey(ctx) };
+}
+
+function scopeIsCurrent(scope) {
+    const ctx = context();
+    return scope && hasOpenChat(ctx) && scope.epoch === chatEpoch
+        && scope.metadata === ctx.chatMetadata && scope.key === chatKey(ctx);
 }
 
 function getState({ create = true } = {}) {
@@ -66,17 +93,28 @@ function getState({ create = true } = {}) {
     if (!hasOpenChat(ctx)) return null;
     const raw = ctx.chatMetadata?.[STATE_KEY];
     if (!raw && !create) return null;
-    const state = normalizeState(raw ?? createEmptyState());
-    ctx.chatMetadata[STATE_KEY] = state;
+    // Reads never replace live state. A detached draft is committed only if its version is current.
+    const state = normalizeState(structuredClone(raw ?? createEmptyState()));
+    stateOwners.set(state, { scope: captureScope(), serial: Number(raw?.serial) || 0 });
     return state;
 }
 
+function stateIsCurrent(state) {
+    const owner = stateOwners.get(state);
+    return owner && scopeIsCurrent(owner.scope)
+        && (Number(context().chatMetadata?.[STATE_KEY]?.serial) || 0) === owner.serial;
+}
+
 async function saveState(state) {
+    if (!stateIsCurrent(state)) return false;
+    const owner = stateOwners.get(state);
     const ctx = context();
-    if (!hasOpenChat(ctx)) return;
     state.updatedAt = Date.now();
-    ctx.chatMetadata[STATE_KEY] = state;
+    state.serial = owner.serial + 1;
+    ctx.chatMetadata[STATE_KEY] = structuredClone(state);
+    owner.serial = state.serial;
     await ctx.saveMetadata();
+    return stateIsCurrent(state);
 }
 
 function getMaterialized(state = getState()) {
@@ -92,7 +130,9 @@ function refreshInjection() {
     const latestUser = [...(ctx.chat ?? [])].reverse().find(message => message?.is_user);
     const relevanceIsCurrent = Boolean(memoryPrompt
         && state?.relevance?.memoryHash === hashText(effective)
-        && state.relevance.sourceFingerprint === messageFingerprint(latestUser));
+        && state.relevance.sourceFingerprint === messageFingerprint(latestUser)
+        && state.relevance.storyHash === storyHash(ctx.chat)
+        && state.preflightEnabled);
     const relevancePrompt = relevanceIsCurrent
         ? buildRelevantInjection(validateExactExcerpts(effective, state.relevance.excerpts))
         : '';
@@ -121,23 +161,27 @@ function escapeHtml(value) {
 }
 
 async function updateTokenDisplay(effectiveText) {
+    const renderSerial = ++tokenDisplaySerial;
     const target = document.querySelector('#ck_tokens');
     if (!target) return;
     if (!effectiveText) {
-        target.textContent = '实际注入：0 tokens';
+        target.textContent = '计划注入文本：0 tokens';
+        target.classList.remove('ck-warning');
         return;
     }
     try {
         const ctx = context();
         const count = await ctx.getTokenCountAsync(effectiveText);
+        if (renderSerial !== tokenDisplaySerial) return;
         const contextLimit = resolveContextLimit(ctx);
         const ratio = contextLimit ? count / contextLimit : 0;
         target.textContent = contextLimit
-            ? `实际注入：${count.toLocaleString()} tokens / 酒馆设置上限 ${contextLimit.toLocaleString()} tokens（约 ${(ratio * 100).toFixed(1)}%）`
-            : `实际注入：${count.toLocaleString()} tokens（未读取到上下文上限）`;
+            ? `计划注入文本：${count.toLocaleString()} tokens / 酒馆设置上限 ${contextLimit.toLocaleString()} tokens（约 ${(ratio * 100).toFixed(1)}%）`
+            : `计划注入文本：${count.toLocaleString()} tokens（未读取到上下文上限）`;
         target.classList.toggle('ck-warning', ratio > 0.3);
     } catch {
-        target.textContent = `实际注入：约 ${effectiveText.length} 字符`;
+        if (renderSerial !== tokenDisplaySerial) return;
+        target.textContent = `计划注入文本：约 ${effectiveText.length} 字符`;
     }
 }
 
@@ -214,7 +258,7 @@ function renderRevisions(state) {
         <div class="ck-revision">
             <div><strong>${escapeHtml(revision.kind === 'auto_change' ? '自动变化后' : revision.kind === 'manual_save' ? '手动保存' : '历史快照')}</strong> · ${escapeHtml(formatTime(revision.at))}</div>
             ${revision.note ? `<small>${escapeHtml(revision.note)}</small>` : ''}
-            <button class="menu_button ck-restore-revision" data-revision-id="${escapeHtml(revision.id)}">恢复此版本</button>
+            <button class="menu_button ck-restore-revision" data-revision-id="${escapeHtml(revision.id)}">${revision.snapshot ? '恢复完整设定状态' : '旧版文字恢复（无来源账本）'}</button>
         </div>`).join('');
 }
 
@@ -225,7 +269,7 @@ function renderApiSettings() {
     if (urlInput && document.activeElement !== urlInput) urlInput.value = settings.auxApi.url;
     const select = document.querySelector('#ck_aux_model');
     if (select) {
-        const values = [...new Set([settings.auxApi.model, ...auxModels].filter(Boolean))];
+        const values = [...new Set([settings.auxApi.model, ...settings.auxApi.models].filter(Boolean))];
         select.replaceChildren(new Option(values.length ? '请选择模型' : '连接后加载模型列表', ''));
         values.forEach(model => select.add(new Option(model, model)));
         select.value = settings.auxApi.model;
@@ -272,6 +316,7 @@ function analysisLabel(outcome) {
         request_error: '后台请求失败，设定未变',
         baseline: '手动保存时已存在',
         cleared: '已清空自动记录',
+        undone: '已撤销正文纠错',
     }[outcome] ?? '检查记录';
 }
 
@@ -298,11 +343,14 @@ function renderHistory(state, materialized) {
         const raw = analysis.rawOutput
             ? `<details class="ck-raw"><summary>查看后台原始输出</summary><pre>${escapeHtml(analysis.rawOutput)}</pre></details>`
             : '';
-        const lifecycle = transaction ? ` · ${isActive ? '生效中' : '已随消息撤回'}` : '';
+        const skipped = transaction && materialized.skipped.find(item => item.transactionId === transaction.id);
+        const lifecycle = transaction ? ` · ${isActive ? '生效中' : skipped ? '依赖变化或原文不再匹配，待重查' : '已随消息撤回'}` : '';
+        const retry = getActiveAssistantFingerprints(context().chat).has(analysis.fingerprint)
+            ? `<button class="menu_button ck-retry-message" data-fingerprint="${escapeHtml(analysis.fingerprint)}">重查此回复</button>` : '';
         return `<div class="ck-history-item ${isActive ? 'is-active' : 'is-inactive'}" data-outcome="${escapeHtml(analysis.outcome)}">
             <div><strong>${escapeHtml(analysisLabel(analysis.outcome))}</strong>${position}${lifecycle}</div>
             ${operationText ? `<div>${operationText}</div>` : ''}
-            ${note}${raw}
+            ${note}${raw}${retry}
         </div>`;
     }).join('');
 }
@@ -322,6 +370,7 @@ async function renderState() {
         document.querySelector('#ck_relevance').innerHTML = '<div class="ck-empty">请先打开一个聊天</div>';
         document.querySelector('#ck_conflicts').innerHTML = '<div class="ck-empty">请先打开一个聊天</div>';
         document.querySelector('#ck_revisions').innerHTML = '<div class="ck-empty">请先打开一个聊天</div>';
+        document.querySelector('#ck_corrections').innerHTML = '';
         document.querySelector('#ck_diagnostics').innerHTML = '<div>插件 AI：' + escapeHtml(activeApiLabel()) + '</div>';
         const preview = document.querySelector('#ck_prompt_preview');
         if (preview) preview.textContent = '';
@@ -331,7 +380,7 @@ async function renderState() {
     }
 
     const materialized = getMaterialized(state);
-    if (textarea && document.activeElement !== textarea) textarea.value = materialized.userText;
+    if (textarea) textarea.value = drafts.get(chatKey()) ?? materialized.userText;
     document.querySelector('#ck_enabled').checked = state.enabled;
     document.querySelector('#ck_auto_update').checked = state.autoUpdate;
     document.querySelector('#ck_preflight_enabled').checked = state.preflightEnabled;
@@ -345,18 +394,38 @@ async function renderState() {
     renderRevisions(state);
     renderHistory(state, materialized);
     renderDiagnostics(state);
+    renderCorrections(state);
     const actualInjection = refreshInjection();
     const preview = document.querySelector('#ck_prompt_preview');
     if (preview) preview.textContent = actualInjection;
     await updateTokenDisplay(actualInjection);
 }
 
-function enqueue(task) {
-    workQueue = workQueue.then(task, task).catch(error => {
+function enqueue(task, scope = captureScope()) {
+    workQueue = workQueue.then(async () => {
+        if (scope && !scopeIsCurrent(scope)) return;
+        return task();
+    }).catch(error => {
         console.error(`[${MODULE_ID}]`, error);
-        setStatus(`发生错误：${error.message}`, 'error');
+        if (!scope || scopeIsCurrent(scope)) setStatus(`发生错误：${error.message}`, 'error');
     });
     return workQueue;
+}
+
+function storyHash(chat = context().chat) {
+    return hashText(JSON.stringify((chat ?? []).map(message => [messageFingerprint(message), message?.is_user, message?.is_system])));
+}
+
+function renderCorrections(state) {
+    const target = document.querySelector('#ck_corrections');
+    if (!target) return;
+    target.innerHTML = [...state.corrections].reverse().map(item => `<div class="ck-history-item">
+        <div>${escapeHtml(formatTime(item.at))} · ${escapeHtml(item.reason)}</div>
+        <details><summary>查看正文改动</summary><pre>${escapeHtml(item.before)}
+→
+${escapeHtml(item.after)}</pre></details>
+        <button class="menu_button ck-undo-correction" data-id="${escapeHtml(item.id)}" ${item.undone ? 'disabled' : ''}>${item.undone ? '已撤销' : '撤销此纠错'}</button>
+    </div>`).join('') || '<div class="ck-empty">暂无正文纠错</div>';
 }
 
 function latestUserMessageBefore(index) {
@@ -377,7 +446,7 @@ function recordAnalysis(state, fingerprint, outcome, note = '', sourceIndex = nu
         outcome,
         note: String(note).slice(0, 500),
         sourceIndex,
-        rawOutput: String(rawOutput ?? '').slice(0, 1500),
+        rawOutput: String(rawOutput ?? '').slice(0, 16000),
         at: Date.now(),
     });
     state.analyzed = state.analyzed.slice(-1000);
@@ -388,7 +457,7 @@ function isValidAuditDecision(parsed) {
     if (!['no_change', 'changes'].includes(parsed.canon_result)) return false;
     if (!Array.isArray(parsed.body_edits) || !Array.isArray(parsed.operations)) return false;
     if (parsed.consistency === 'consistent' && parsed.body_edits.length) return false;
-    if (parsed.consistency === 'violation' && !parsed.body_edits.length) return false;
+
     if (parsed.canon_result === 'no_change' && parsed.operations.length) return false;
     if (parsed.canon_result === 'changes' && !parsed.operations.length) return false;
     return true;
@@ -402,30 +471,40 @@ function isValidConflictDecision(parsed) {
     return Boolean(parsed && Array.isArray(parsed.conflicts) && Array.isArray(parsed.ambiguities));
 }
 
-function connectionKey(ctx, schema) {
-    return `${activeApiLabel(ctx)}:${schema?.name ?? 'plain'}`;
+function connectionKey(ctx, schema, settings = getGlobalSettings(ctx)) {
+    return `${hasAuxApi(settings) ? `${settings.auxApi.url}:${settings.auxApi.model}:${settings.auxApi.secretId}` : `${ctx.mainApi}:${ctx.getChatCompletionModel?.() ?? ''}`}:${schema?.name ?? 'plain'}`;
 }
 
 async function requestJsonDecision({ ctx = context(), prompt, schema, maxTokens, validator }) {
-    const key = connectionKey(ctx, schema);
-    const mayUseSchema = structuredOutputSupport.get(key) !== false;
-    if (mayUseSchema) {
-        try {
-            const result = await requestPluginCompletion({ ctx, prompt, maxTokens, jsonSchema: schema });
-            const parsed = parseModelJson(result.raw);
-            if (validator(parsed)) {
-                structuredOutputSupport.set(key, true);
-                return { ...result, parsed, usedFallback: false };
+    const settingsSnapshot = structuredClone(getGlobalSettings(ctx));
+    const key = connectionKey(ctx, schema, settingsSnapshot);
+    const controller = new AbortController();
+    activeController = controller;
+    pluginRequestDepth++;
+    const request = jsonSchema => requestPluginCompletion({ ctx, prompt, maxTokens, jsonSchema,
+        settingsSnapshot, signal: controller.signal });
+    try {
+        const mayUseSchema = structuredOutputSupport.get(key) !== false;
+        if (mayUseSchema) {
+            try {
+                const result = await request(schema);
+                const parsed = parseModelJson(result.raw);
+                if (validator(parsed)) return { ...result, parsed, usedFallback: false };
+                // A malformed response can be retried once, without permanently disabling schemas.
+            } catch (error) {
+                if (controller.signal.aborted || /abort|timeout|401|403|429/i.test(String(error))) throw error;
+                if (!/schema|response_format|structured|json|400|422/i.test(String(error))) throw error;
+                structuredOutputSupport.set(key, false);
             }
-            structuredOutputSupport.set(key, false);
-        } catch (error) {
-            console.warn(`[${MODULE_ID}] structured output unavailable; falling back`, error);
-            structuredOutputSupport.set(key, false);
         }
+        controller.signal.throwIfAborted();
+        const result = await request(null);
+        const parsed = parseModelJson(result.raw);
+        return { ...result, parsed: validator(parsed) ? parsed : null, usedFallback: mayUseSchema };
+    } finally {
+        pluginRequestDepth--;
+        if (activeController === controller) activeController = null;
     }
-    const result = await requestPluginCompletion({ ctx, prompt, maxTokens });
-    const parsed = parseModelJson(result.raw);
-    return { ...result, parsed: validator(parsed) ? parsed : null, usedFallback: mayUseSchema };
 }
 
 function recentStoryContext(limit = 6) {
@@ -438,16 +517,17 @@ function recentStoryContext(limit = 6) {
 }
 
 async function prepareRelevantExcerpts(generationType, _options = {}, isDryRun = false) {
-    if (isDryRun || generationType === 'quiet' || preflightRunning || analysisRunning) return;
+    if (isDryRun || ['quiet', 'impersonate'].includes(generationType) || preflightRunning) return;
     const state = getState({ create: false });
     if (!state?.enabled || !state.preflightEnabled || !state.baselineText.trim()) return;
     const ctx = context();
     const latestUser = [...(ctx.chat ?? [])].reverse().find(message => message?.is_user);
-    if (!latestUser) return;
+
     const memoryText = formatEffectiveMemory(getMaterialized(state));
     const sourceFingerprint = messageFingerprint(latestUser);
     const memoryHash = hashText(memoryText);
-    if (state.relevance?.sourceFingerprint === sourceFingerprint && state.relevance?.memoryHash === memoryHash) {
+    const inputHash = storyHash(ctx.chat);
+    if (state.relevance?.sourceFingerprint === sourceFingerprint && state.relevance?.memoryHash === memoryHash && state.relevance?.storyHash === inputHash) {
         refreshInjection();
         return;
     }
@@ -459,29 +539,34 @@ async function prepareRelevantExcerpts(generationType, _options = {}, isDryRun =
             ctx,
             prompt: buildRelevanceSelectionPrompt({
                 memoryText,
-                userMessage: latestUser.mes,
+                userMessage: latestUser?.mes ?? '',
                 recentContext: recentStoryContext(),
             }),
             schema: RELEVANCE_SCHEMA,
-            maxTokens: 1200,
+            maxTokens: 1800,
             validator: isValidRelevanceDecision,
         });
-        const excerpts = validateExactExcerpts(memoryText, result.parsed?.excerpts);
+        if (!stateIsCurrent(state) || storyHash() !== inputHash) return;
+        if (!result.parsed) throw new Error('检索输出格式无效');
+        const excerpts = validateExactExcerpts(memoryText, result.parsed.excerpts);
         state.relevance = {
             sourceFingerprint,
             memoryHash,
+            storyHash: inputHash,
             excerpts,
             summary: String(result.parsed?.summary ?? '').slice(0, 500),
-            rawOutput: String(result.raw ?? '').slice(0, 1500),
+            rawOutput: String(result.raw ?? '').slice(0, 16000),
             route: result.route,
             at: Date.now(),
         };
-        await saveState(state);
+        if (!await saveState(state)) return;
         refreshInjection();
         setStatus(`生成前检索完成：已加强 ${excerpts.length} 段相关原文`, 'ok');
     } catch (error) {
         console.warn(`[${MODULE_ID}] relevance preflight failed`, error);
+        if (!stateIsCurrent(state)) return;
         state.relevance = null;
+        if (!await saveState(state)) return;
         refreshInjection();
         setStatus(`相关原文检索失败，仍会注入完整设定：${error.message}`, 'warning');
     } finally {
@@ -490,7 +575,7 @@ async function prepareRelevantExcerpts(generationType, _options = {}, isDryRun =
     }
 }
 
-async function analyzeAssistantMessage(index, { force = false } = {}) {
+async function analyzeAssistantMessage(index, { force = false, expectedFingerprint = null } = {}) {
     const ctx = context();
     const state = getState({ create: false });
     const message = ctx.chat?.[index];
@@ -498,13 +583,21 @@ async function analyzeAssistantMessage(index, { force = false } = {}) {
     if (!message || message.is_user || message.is_system || !String(message.mes ?? '').trim()) return;
 
     const originalFingerprint = messageFingerprint(message);
+    if (expectedFingerprint && expectedFingerprint !== originalFingerprint) return;
     if (!force && alreadyAnalyzed(state, originalFingerprint)) return;
+    const inputHash = storyHash(ctx.chat.slice(0, index + 1));
+    const currentInput = () => stateIsCurrent(state) && context().chat[index] === message
+        && storyHash(context().chat.slice(0, index + 1)) === inputHash;
+    const beforeActive = getActiveAssistantFingerprints(ctx.chat.slice(0, index));
+    const auditState = structuredClone(state);
+    auditState.transactions = auditState.transactions.filter(tx => tx.sourceFingerprint !== originalFingerprint);
+    const priorTransactions = state.transactions.filter(tx => tx.sourceFingerprint === originalFingerprint);
     if (force) state.analyzed = state.analyzed.filter(item => item.fingerprint !== originalFingerprint);
 
     analysisRunning = true;
     setStatus('正在后台检查长期设定变化…', 'busy');
     try {
-        const memoryText = formatEffectiveMemory(getMaterialized(state));
+        const memoryText = formatEffectiveMemory(materializeState(auditState, beforeActive));
         const quietPrompt = buildChangeDetectionPrompt({
             memoryText,
             userMessage: latestUserMessageBefore(index),
@@ -517,9 +610,10 @@ async function analyzeAssistantMessage(index, { force = false } = {}) {
             maxTokens: 2200,
             validator: isValidAuditDecision,
         });
+        if (!currentInput()) return;
         if (!parsed) {
             recordAnalysis(state, originalFingerprint, 'error', '后台 AI 没有按规定返回有效审查结果', index, raw);
-            await saveState(state);
+            if (!await saveState(state)) return;
             setStatus('检查未完成：后台输出格式无效；设定没有变化', 'warning');
             return;
         }
@@ -527,51 +621,60 @@ async function analyzeAssistantMessage(index, { force = false } = {}) {
         let finalFingerprint = originalFingerprint;
         let correctionApplied = false;
         const notes = [String(parsed.summary ?? '').trim()];
+        let correctedBody = message.mes;
         if (parsed.consistency === 'violation') {
-            if (state.autoCorrect) {
-                const correction = applyBodyEdits(message.mes, parsed.body_edits);
-                if (correction.applied) {
-                    message.mes = correction.value;
-                    ctx.updateMessageBlock(index, message);
-                    await ctx.saveChat();
-                    finalFingerprint = messageFingerprint(message);
-                    correctionApplied = true;
-                    notes.push(`已对正文执行 ${parsed.body_edits.length} 项最小纠错`);
-                } else {
-                    notes.push(`正文纠错未通过校验：${correction.errors.join('；')}`);
-                }
-            } else {
-                notes.push('已关闭自动纠错，正文保持不变');
-            }
+            if (state.autoCorrect && parsed.body_edits.length) {
+                const correction = applyBodyEdits(message.mes, parsed.body_edits, { memoryText });
+                if (correction.applied) correctedBody = correction.value;
+                else notes.push(`正文纠错未通过校验：${correction.errors.join('；')}`);
+            } else notes.push('正文保持不变；可查看冲突说明');
         }
 
         let transaction = null;
         let errors = [];
         if (parsed.canon_result === 'changes') {
             const validated = validateTransaction({
-                state,
-                activeFingerprints: getActiveAssistantFingerprints(ctx.chat),
-                sourceFingerprint: finalFingerprint,
-                sourceIndex: index,
-                rawOperations: parsed.operations,
+                state: auditState, activeFingerprints: beforeActive,
+                sourceFingerprint: originalFingerprint, sourceIndex: index,
+                rawOperations: parsed.operations, assistantMessage: correctedBody,
+                userMessage: latestUserMessageBefore(index),
             });
             transaction = validated.transaction;
             errors = validated.errors;
-            if (transaction) {
-                state.transactions.push(transaction);
-                const afterText = formatEffectiveMemory(materializeState(
-                    state,
-                    getActiveAssistantFingerprints(ctx.chat),
-                ));
-                addRevision(state, afterText, {
-                    kind: 'auto_change',
-                    note: transaction.operations.map(summarizeOperation).join('；'),
-                    sourceFingerprint: finalFingerprint,
-                });
-            } else {
-                notes.push(`长期变化未通过校验：${errors.join('；') || '无有效操作'}`);
-            }
         }
+        // A rejected candidate must not erase the last valid transaction or partially edit the body.
+        const decisionAccepted = parsed.canon_result === 'no_change' || Boolean(transaction);
+        if (!currentInput()) return;
+        if (decisionAccepted) {
+            addRevision(state, formatEffectiveMemory(getMaterialized(state)), { kind: 'snapshot', note: '审计提交前' });
+            state.transactions = auditState.transactions;
+            if (correctedBody !== message.mes) {
+                const before = message.mes;
+                message.mes = correctedBody;
+                if (Array.isArray(message.swipes) && Number.isInteger(message.swipe_id)) message.swipes[message.swipe_id] = correctedBody;
+                if (message.extra) delete message.extra.display_text;
+                finalFingerprint = messageFingerprint(message);
+                correctionApplied = true;
+                state.corrections.push({ id: `correction-${Date.now()}-${finalFingerprint}`, at: Date.now(),
+                    baselineHash: hashText(state.baselineText),
+                    before, after: correctedBody, beforeFingerprint: originalFingerprint,
+                    afterFingerprint: finalFingerprint, priorTransactions: structuredClone(priorTransactions),
+                    reason: notes[0] || '正文与设定冲突' });
+                state.corrections = state.corrections.slice(-20);
+                ctx.updateMessageBlock(index, message);
+                notes.push(`已执行 ${parsed.body_edits.length} 项纠错，可单独撤销`);
+            }
+            if (transaction) {
+                transaction.sourceFingerprint = finalFingerprint;
+                state.transactions.push(transaction);
+                state.transactions.sort((a, b) => Number(a.sourceIndex ?? 0) - Number(b.sourceIndex ?? 0));
+            }
+            state.relevance = null;
+            addRevision(state, formatEffectiveMemory(getMaterialized(state)), {
+                kind: 'auto_change', note: transaction ? transaction.operations.map(summarizeOperation).join('；') : '审计确认无长期变化',
+                sourceFingerprint: finalFingerprint,
+            });
+        } else notes.push(`候选未采纳，保留原状态：${errors.join('；')}`);
 
         if (usedFallback) notes.push('结构化输出不可用，已使用兼容解析');
         notes.push(route === 'aux' ? '使用独立 API' : '使用主 API');
@@ -583,15 +686,16 @@ async function analyzeAssistantMessage(index, { force = false } = {}) {
                     ? (correctionApplied ? 'corrected' : 'violation')
                     : 'no_change';
         recordAnalysis(state, finalFingerprint, outcome, notes.filter(Boolean).join('；'), index, raw);
-        await saveState(state);
+        if (!await saveState(state)) return;
         if (transaction) setStatus(`审查完成：已更新 ${transaction.operations.length} 项长期设定${correctionApplied ? '，并修正正文冲突' : ''}`, 'ok');
         else if (parsed.canon_result === 'changes') setStatus(`候选长期变化未通过校验：${errors.join('；') || '无有效操作'}`, 'warning');
         else if (parsed.consistency === 'violation') setStatus(correctionApplied ? '审查完成：已静默修正正文设定冲突' : '审查发现正文设定冲突，但正文未被修改', correctionApplied ? 'ok' : 'warning');
         else setStatus('审查完成：正文一致，没有长期设定变化', 'ok');
     } catch (error) {
         console.error(`[${MODULE_ID}] background analysis failed`, error);
+        if (!currentInput()) return;
         recordAnalysis(state, originalFingerprint, 'request_error', error.message, index);
-        await saveState(state);
+        if (!await saveState(state)) return;
         setStatus(`后台请求失败；设定没有变化：${error.message}`, 'warning');
     } finally {
         analysisRunning = false;
@@ -620,7 +724,7 @@ function sanitizeConflictReport(memoryText, parsed, raw, route) {
     return {
         conflicts,
         ambiguities,
-        rawOutput: String(raw ?? '').slice(0, 2000),
+        rawOutput: String(raw ?? '').slice(0, 16000),
         route,
         at: Date.now(),
     };
@@ -639,6 +743,7 @@ async function scanSavedCanonForConflicts(state) {
         maxTokens: 1800,
         validator: isValidConflictDecision,
     });
+    if (!stateIsCurrent(state)) return;
     if (!result.parsed) throw new Error('冲突检查没有返回有效格式');
     state.conflictReport = sanitizeConflictReport(state.baselineText, result.parsed, result.raw, result.route);
 }
@@ -695,10 +800,10 @@ async function bindUi() {
         } finally {
             button.disabled = false;
         }
-    }));
+    }, null));
 
     document.querySelector('#ck_aux_model')?.addEventListener('change', event => {
-        selectAuxModel(event.target.value, context());
+        try { selectAuxModel(event.target.value, context()); } catch (error) { setStatus(error.message, 'warning'); }
         renderApiSettings();
         const state = getState({ create: false });
         if (state) renderDiagnostics(state);
@@ -711,30 +816,37 @@ async function bindUi() {
         renderApiSettings();
         const state = getState({ create: false });
         if (state) renderDiagnostics(state);
-    }));
+    }, null));
 
-    document.querySelector('#ck_save')?.addEventListener('click', () => enqueue(async () => {
-        const state = getState();
-        if (!state) return;
-        const previousText = formatEffectiveMemory(getMaterialized(state));
-        addRevision(state, previousText, { kind: 'snapshot', note: '保存新基准前' });
-        state.baselineText = document.querySelector('#ck_memory_text').value;
-        state.transactions = [];
-        state.relevance = null;
-        state.analyzed = [...getActiveAssistantFingerprints(context().chat)]
-            .map(fingerprint => ({ fingerprint, outcome: 'baseline', note: '手动保存时已存在', at: Date.now() }));
-        addRevision(state, state.baselineText, { kind: 'manual_save', note: '用户保存的新基准' });
-        await saveState(state);
-        try {
-            await scanSavedCanonForConflicts(state);
-            await saveState(state);
-            const issueCount = (state.conflictReport?.conflicts?.length ?? 0) + (state.conflictReport?.ambiguities?.length ?? 0);
-            setStatus(issueCount ? `设定已保存；发现 ${issueCount} 项需要查看的问题` : '设定已保存；未发现明确内部冲突', issueCount ? 'warning' : 'ok');
-        } catch (error) {
-            setStatus(`设定已保存，但冲突检查失败：${error.message}`, 'warning');
-        }
-        await renderState();
-    }));
+    document.querySelector('#ck_memory_text')?.addEventListener('input', event => {
+        drafts.set(chatKey(), event.target.value);
+    });
+
+    document.querySelector('#ck_save')?.addEventListener('click', () => {
+        const text = document.querySelector('#ck_memory_text').value;
+        const key = chatKey();
+        enqueue(async () => {
+            const state = getState();
+            if (!state) return;
+            addRevision(state, formatEffectiveMemory(getMaterialized(state)), { kind: 'snapshot', note: '保存新基准前' });
+            rebaseState(state, text, getActiveAssistantFingerprints(context().chat));
+            state.analyzed = [...getActiveAssistantFingerprints(context().chat)]
+                .map(fingerprint => ({ fingerprint, outcome: 'baseline', note: '手动保存时已存在', at: Date.now() }));
+            addRevision(state, formatEffectiveMemory(getMaterialized(state)), { kind: 'manual_save', note: '保存基准并保留确认补充' });
+            if (!await saveState(state)) return;
+            if (drafts.get(key) === text) drafts.delete(key);
+            refreshInjection();
+            try {
+                await scanSavedCanonForConflicts(state);
+                if (!await saveState(state)) return;
+                const count = (state.conflictReport?.conflicts?.length ?? 0) + (state.conflictReport?.ambiguities?.length ?? 0);
+                setStatus(state.conflictCheck ? `设定已保存；发现 ${count} 项问题` : '设定已保存；内部检查已关闭', count ? 'warning' : 'ok');
+            } catch (error) {
+                if (stateIsCurrent(state)) setStatus(`设定已保存，但冲突检查失败：${error.message}`, 'warning');
+            }
+            await renderState();
+        });
+    });
 
     for (const [selector, key] of [
         ['#ck_enabled', 'enabled'],
@@ -744,36 +856,48 @@ async function bindUi() {
         ['#ck_conflict_check', 'conflictCheck'],
         ['#ck_allow_additions', 'allowAdditions'],
     ]) {
-        document.querySelector(selector)?.addEventListener('change', event => enqueue(async () => {
+        document.querySelector(selector)?.addEventListener('change', event => {
+            const checked = event.target.checked;
+            enqueue(async () => {
             const state = getState();
             if (!state) return;
-            state[key] = event.target.checked;
-            await saveState(state);
+            state[key] = checked;
+            if (key === 'preflightEnabled') state.relevance = null;
+            if (!await saveState(state)) return;
             await renderState();
-        }));
+            });
+        });
     }
 
-    document.querySelector('#ck_addition_ratio')?.addEventListener('change', event => enqueue(async () => {
+    document.querySelector('#ck_addition_ratio')?.addEventListener('change', event => {
+        const ratio = Math.min(1, Math.max(0.05, Number(event.target.value) / 100 || 0.25));
+        enqueue(async () => {
         const state = getState();
         if (!state) return;
-        state.additionRatio = Math.min(1, Math.max(0.05, Number(event.target.value) / 100 || 0.25));
-        await saveState(state);
+        state.additionRatio = ratio;
+        if (!await saveState(state)) return;
         await renderState();
-    }));
+        });
+    });
 
-    document.querySelector('#ck_retry')?.addEventListener('click', () => enqueue(async () => {
-        const chat = context().chat;
-        const index = chat.findLastIndex(message => message && !message.is_user && !message.is_system);
-        if (index >= 0) await analyzeAssistantMessage(index, { force: true });
-    }));
+    document.querySelector('#ck_retry')?.addEventListener('click', () => {
+        const message = context().chat.findLast(item => item && !item.is_user && !item.is_system);
+        if (!message) return;
+        const fingerprint = messageFingerprint(message);
+        enqueue(async () => {
+            const index = context().chat.indexOf(message);
+            if (index >= 0) await analyzeAssistantMessage(index, { force: true, expectedFingerprint: fingerprint });
+        });
+    });
 
     document.querySelector('#ck_clear_auto')?.addEventListener('click', () => enqueue(async () => {
         const state = getState();
         if (!state) return;
+        addRevision(state, formatEffectiveMemory(getMaterialized(state)), { kind: 'snapshot', note: '清空自动记录前' });
         state.transactions = [];
         state.analyzed = [...getActiveAssistantFingerprints(context().chat)]
             .map(fingerprint => ({ fingerprint, outcome: 'cleared', note: '用户清空自动记录', at: Date.now() }));
-        await saveState(state);
+        if (!await saveState(state)) return;
         setStatus('已清空所有自动修改和补充', 'ok');
         await renderState();
     }));
@@ -787,12 +911,9 @@ async function bindUi() {
             if (!state || !revision) return;
             const currentText = formatEffectiveMemory(getMaterialized(state));
             addRevision(state, currentText, { kind: 'snapshot', note: '恢复历史版本前' });
-            state.baselineText = revision.text;
-            state.transactions = [];
-            state.relevance = null;
-            state.analyzed = [...getActiveAssistantFingerprints(context().chat)]
-                .map(fingerprint => ({ fingerprint, outcome: 'baseline', note: '恢复历史版本时已存在', at: Date.now() }));
-            await saveState(state);
+            restoreRevision(state, revision);
+            drafts.delete(chatKey());
+            if (!await saveState(state)) return;
             setStatus(`已恢复 ${formatTime(revision.at)} 的设定版本`, 'ok');
             await renderState();
         });
@@ -803,51 +924,134 @@ async function bindUi() {
         if (state) downloadJson(`canon-keeper-${Date.now()}.json`, { schema: STATE_KEY, state });
     });
 
-    document.querySelector('#ck_import')?.addEventListener('change', event => enqueue(async () => {
+    document.querySelector('#ck_import')?.addEventListener('change', event => {
         const file = event.target.files?.[0];
         event.target.value = '';
         if (!file) return;
+        enqueue(async () => {
         try {
+            const previous = getState();
+            if (!previous) return;
+            if (file.size > 20000000) throw new Error('备份超过 20 MB 上限');
             const parsed = JSON.parse(await file.text());
-            const imported = normalizeState(parsed?.state ?? parsed);
-            await saveState(imported);
+            if (!stateIsCurrent(previous)) return;
+            const imported = parseBackup(parsed);
+            stateOwners.set(imported, stateOwners.get(previous));
+            const beforeImport = addRevision(previous, formatEffectiveMemory(getMaterialized(previous)), { kind: 'snapshot', note: '导入前，可恢复原状态' });
+            imported.revisions = [...imported.revisions, structuredClone(beforeImport)].slice(-20);
+            if (!await saveState(imported)) return;
+            drafts.delete(chatKey());
             setStatus('导入完成', 'ok');
             await renderState();
         } catch (error) {
             setStatus(`导入失败：${error.message}`, 'error');
         }
-    }));
+        });
+    });
+
+    document.querySelector('#ck_history')?.addEventListener('click', event => {
+        const fingerprint = event.target.closest('.ck-retry-message')?.dataset.fingerprint;
+        if (!fingerprint) return;
+        enqueue(async () => {
+            const index = context().chat.findIndex(message => messageFingerprint(message) === fingerprint);
+            if (index >= 0) await analyzeAssistantMessage(index, { force: true, expectedFingerprint: fingerprint });
+        });
+    });
+
+    document.querySelector('#ck_corrections')?.addEventListener('click', event => {
+        const id = event.target.closest('.ck-undo-correction')?.dataset.id;
+        if (!id) return;
+        enqueue(async () => {
+            const state = getState();
+            const entry = state?.corrections.find(item => item.id === id);
+            if (!entry || entry.undone) return;
+            const ctx = context();
+            const index = ctx.chat.findIndex(message => messageFingerprint(message) === entry.afterFingerprint);
+            if (index < 0) { setStatus('正文已编辑或切换，不能用旧记录覆盖；请先切回对应回复', 'warning'); return; }
+            addRevision(state, formatEffectiveMemory(getMaterialized(state)), { kind: 'snapshot', note: '撤销纠错前' });
+            const message = ctx.chat[index];
+            message.mes = entry.before;
+            if (Array.isArray(message.swipes) && Number.isInteger(message.swipe_id)) message.swipes[message.swipe_id] = entry.before;
+            if (message.extra) delete message.extra.display_text;
+            state.transactions = state.transactions.filter(tx => tx.sourceFingerprint !== entry.afterFingerprint);
+            if (entry.baselineHash === hashText(state.baselineText)) state.transactions.push(...(entry.priorTransactions ?? []));
+            state.transactions.sort((a, b) => Number(a.sourceIndex ?? 0) - Number(b.sourceIndex ?? 0));
+            entry.undone = true;
+            state.relevance = null;
+            recordAnalysis(state, messageFingerprint(message), 'undone', '用户撤销纠错；不会立即自动重改', index);
+            ctx.updateMessageBlock(index, message);
+            if (!await saveState(state)) return;
+            await renderState();
+        });
+    });
 
     await renderState();
 }
 
+// Called after the new user message is stored and before the final prompt is assembled.
+globalThis.canonKeeperInterceptor = async (_chat, _contextSize, abort, type) => {
+    if (['quiet', 'impersonate'].includes(type)) return;
+    const scope = captureScope();
+    await enqueue(async () => {
+        refreshInjection();
+        await prepareRelevantExcerpts(type);
+    }, scope);
+    if (!scopeIsCurrent(scope)) abort(true);
+};
+
 function registerEvents() {
     const ctx = context();
     const events = ctx.eventTypes;
+    const on = (event, handler) => { if (event) ctx.eventSource.on(event, handler); };
 
-    if (events.GENERATION_AFTER_COMMANDS) {
-        ctx.eventSource.on(events.GENERATION_AFTER_COMMANDS, prepareRelevantExcerpts);
-    }
-
-    ctx.eventSource.on(events.CHARACTER_MESSAGE_RENDERED, index => {
-        if (analysisRunning || !Number.isInteger(Number(index))) return;
-        pendingAssistantIndex = Number(index);
+    const drain = () => {
+        clearTimeout(drainTimer);
+        drainTimer = setTimeout(() => {
+            if (generationActive) return;
+            for (const [message, pending] of pendingAssistants) {
+                pendingAssistants.delete(message);
+                const fingerprint = messageFingerprint(message);
+                enqueue(async () => {
+                    const index = context().chat.indexOf(message);
+                    if (index >= 0) await analyzeAssistantMessage(index, { expectedFingerprint: fingerprint });
+                }, pending.scope);
+            }
+        }, 0);
+    };
+    on(events.GENERATION_STARTED, type => {
+        if (!['quiet', 'impersonate'].includes(type)) generationActive = true;
     });
-
-    ctx.eventSource.on(events.GENERATION_ENDED, () => {
-        if (analysisRunning || pendingAssistantIndex === null) return;
-        const index = pendingAssistantIndex;
-        pendingAssistantIndex = null;
-        enqueue(() => analyzeAssistantMessage(index));
+    on(events.CHARACTER_MESSAGE_RENDERED, (index, type) => {
+        if (type === 'first_message') return;
+        const message = context().chat?.[Number(index)];
+        if (!Number.isInteger(Number(index)) || !message || message.is_user || message.is_system) return;
+        pendingAssistants.set(message, { scope: captureScope() });
+        // Streaming hosts may emit ENDED before this event; non-streaming hosts may reverse them.
+        if (!generationActive) drain();
     });
-
+    on(events.GENERATION_ENDED, () => { generationActive = false; drain(); });
     for (const event of [events.MESSAGE_DELETED, events.MESSAGE_EDITED, events.MESSAGE_SWIPED]) {
-        ctx.eventSource.on(event, () => enqueue(reconcileAfterChatMutation));
+        on(event, () => { refreshInjection(); void renderState(); });
     }
-
-    ctx.eventSource.on(events.CHAT_CHANGED, () => {
-        pendingAssistantIndex = null;
-        enqueue(reconcileAfterChatMutation);
+    on(events.CHAT_CHANGED, () => {
+        chatEpoch++;
+        activeController?.abort();
+        pendingAssistants.clear();
+        generationActive = false;
+        clearTimeout(drainTimer);
+        outgoingDiagnostic = null;
+        refreshInjection();
+        void renderState();
+    });
+    on(events.GENERATE_AFTER_DATA, data => {
+        if (pluginRequestDepth || data?.dryRun) return;
+        const state = getState({ create: false });
+        const text = state?.enabled ? formatEffectiveMemory(getMaterialized(state)) : '';
+        const payload = JSON.stringify(data);
+        outgoingDiagnostic = text && payload.includes(JSON.stringify(text).slice(1, -1))
+            ? '已在宿主生成请求事件中观察到完整设定原文（未记录整份聊天请求）'
+            : '宿主生成请求事件未确认完整设定；请检查最终提示词和其他扩展';
+        if (state) renderDiagnostics(state);
     });
 }
 
