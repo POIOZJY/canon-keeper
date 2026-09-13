@@ -1,15 +1,21 @@
-export const STATE_VERSION = 1;
+export const STATE_VERSION = 2;
 export const AUTO_SECTION_TITLE = '【剧情确认的长期补充】';
 
 const DEFAULTS = Object.freeze({
     version: STATE_VERSION,
     enabled: true,
     autoUpdate: true,
+    preflightEnabled: true,
+    autoCorrect: true,
+    conflictCheck: true,
     allowAdditions: true,
     additionRatio: 0.25,
     baselineText: '',
     transactions: [],
     analyzed: [],
+    revisions: [],
+    relevance: null,
+    conflictReport: null,
     updatedAt: 0,
 });
 
@@ -22,11 +28,17 @@ export function normalizeState(raw) {
     state.version = STATE_VERSION;
     state.enabled = state.enabled !== false;
     state.autoUpdate = state.autoUpdate !== false;
+    state.preflightEnabled = state.preflightEnabled !== false;
+    state.autoCorrect = state.autoCorrect !== false;
+    state.conflictCheck = state.conflictCheck !== false;
     state.allowAdditions = state.allowAdditions !== false;
     state.additionRatio = clampNumber(state.additionRatio, 0.05, 1, 0.25);
     state.baselineText = String(state.baselineText ?? '');
     state.transactions = Array.isArray(state.transactions) ? state.transactions.filter(Boolean) : [];
     state.analyzed = Array.isArray(state.analyzed) ? state.analyzed.filter(Boolean).slice(-1000) : [];
+    state.revisions = Array.isArray(state.revisions) ? state.revisions.filter(Boolean).slice(-20) : [];
+    state.relevance = state.relevance && typeof state.relevance === 'object' ? state.relevance : null;
+    state.conflictReport = state.conflictReport && typeof state.conflictReport === 'object' ? state.conflictReport : null;
     state.updatedAt = Number(state.updatedAt) || 0;
     return state;
 }
@@ -99,6 +111,97 @@ function isMinimalReplacement(oldText, newText) {
     return preserved >= Math.floor(minLength * 0.4)
         && changedOld <= Math.max(80, Math.ceil(oldText.length * 0.6))
         && changedNew <= Math.max(80, Math.ceil(newText.length * 0.6));
+}
+
+export function applyBodyEdits(body, rawEdits) {
+    const original = String(body ?? '');
+    const edits = Array.isArray(rawEdits) ? rawEdits : [];
+    const errors = [];
+    if (edits.length > 6) errors.push('正文修正数量超过上限');
+    let value = original;
+
+    for (const raw of edits.slice(0, 6)) {
+        const oldText = String(raw?.old_text ?? '');
+        const newText = String(raw?.new_text ?? '');
+        if (!oldText || oldText.length > 600 || newText.length > 900 || oldText === newText) {
+            errors.push('正文修正文本为空、未变化或过长');
+            continue;
+        }
+        if (countExact(value, oldText) !== 1) {
+            errors.push('正文修正原文不存在或出现多次');
+            continue;
+        }
+        if (!isMinimalReplacement(oldText, newText)) {
+            errors.push('正文修正不是最小替换');
+            continue;
+        }
+        value = value.replace(oldText, newText);
+    }
+
+    return errors.length || value === original
+        ? { value: original, applied: false, errors: errors.length ? errors : ['没有有效正文修正'] }
+        : { value, applied: true, errors: [] };
+}
+
+export function validateExactExcerpts(memoryText, rawExcerpts, { maxItems = 12, maxChars = 5000 } = {}) {
+    const memory = String(memoryText ?? '');
+    const excerpts = [];
+    let total = 0;
+    for (const raw of Array.isArray(rawExcerpts) ? rawExcerpts : []) {
+        const excerpt = String(raw ?? '').trim();
+        if (!excerpt || excerpt.length > 800 || !memory.includes(excerpt) || excerpts.includes(excerpt)) continue;
+        if (excerpts.length >= maxItems || total + excerpt.length > maxChars) break;
+        excerpts.push(excerpt);
+        total += excerpt.length;
+    }
+    return excerpts;
+}
+
+export function addRevision(state, text, { kind = 'snapshot', note = '', sourceFingerprint = '' } = {}) {
+    if (!state || typeof state !== 'object') return null;
+    state.revisions = Array.isArray(state.revisions) ? state.revisions : [];
+    const value = String(text ?? '');
+    const previous = state.revisions[state.revisions.length - 1];
+    if (previous?.text === value) return previous;
+    const revision = {
+        id: `rev-${Date.now()}-${hashText(`${kind}:${value}:${state.revisions.length}`)}`,
+        at: Date.now(),
+        kind,
+        note: String(note).slice(0, 300),
+        sourceFingerprint: String(sourceFingerprint ?? ''),
+        text: value,
+    };
+    state.revisions.push(revision);
+    state.revisions = state.revisions.slice(-20);
+    return revision;
+}
+
+export function normalizeApiBaseUrl(value) {
+    const input = String(value ?? '').trim();
+    if (!input) return '';
+    const url = new URL(input);
+    if (!['http:', 'https:'].includes(url.protocol)) throw new Error('API URL 必须使用 http 或 https');
+    url.hash = '';
+    url.search = '';
+    url.pathname = url.pathname
+        .replace(/\/(?:chat\/completions|completions)\/?$/i, '')
+        .replace(/\/+$/, '');
+    return url.toString().replace(/\/$/, '');
+}
+
+export function extractModelIds(payload) {
+    const candidates = Array.isArray(payload?.data)
+        ? payload.data
+        : Array.isArray(payload?.models)
+            ? payload.models
+            : Array.isArray(payload?.data?.data)
+                ? payload.data.data
+                : [];
+    return [...new Set(candidates
+        .map(item => typeof item === 'string' ? item : item?.id ?? item?.name)
+        .map(value => String(value ?? '').trim())
+        .filter(Boolean))]
+        .sort((a, b) => a.localeCompare(b));
 }
 
 function cloneMaterialized(materialized) {

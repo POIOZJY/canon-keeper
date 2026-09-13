@@ -2,16 +2,26 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+    addRevision,
+    applyBodyEdits,
     createEmptyState,
+    extractModelIds,
     formatEffectiveMemory,
     getActiveAssistantFingerprints,
     materializeState,
     messageFingerprint,
     parseModelJson,
+    normalizeApiBaseUrl,
     resolveContextLimit,
+    validateExactExcerpts,
     validateTransaction,
 } from '../memory.js';
-import { buildInjectionPrompt, FINAL_COMPLIANCE_REMINDER } from '../prompts.js';
+import {
+    buildChangeDetectionPrompt,
+    buildInjectionPrompt,
+    buildRelevantInjection,
+    FINAL_COMPLIANCE_REMINDER,
+} from '../prompts.js';
 
 function assistant(mes, sendDate = '1') {
     return { mes, send_date: sendDate, name: '角色', is_user: false, is_system: false };
@@ -158,4 +168,48 @@ test('Chat Completion 百分比使用独立的上下文上限', () => {
         maxContext: 32768,
         chatCompletionSettings: { openai_max_context: 200000 },
     }), 32768);
+});
+
+test('本轮相关设定只能采用长期设定中的逐字原文', () => {
+    const memory = '角色A住在北境。\n角色B不能使用魔法。';
+    const excerpts = validateExactExcerpts(memory, [
+        '角色B不能使用魔法。',
+        '角色A居住在北境。',
+        '角色B不能使用魔法。',
+    ]);
+    assert.deepEqual(excerpts, ['角色B不能使用魔法。']);
+    assert.match(buildRelevantInjection(excerpts), /角色B不能使用魔法/);
+});
+
+test('正文纠错只接受唯一存在的精确最小替换', () => {
+    const success = applyBodyEdits('角色A推开门。', [{ old_text: '推开', new_text: '关上' }]);
+    assert.equal(success.applied, true);
+    assert.equal(success.value, '角色A关上门。');
+    const duplicate = applyBodyEdits('门开了，门开了。', [{ old_text: '门开了', new_text: '门关了' }]);
+    assert.equal(duplicate.applied, false);
+});
+
+test('独立 API URL 会转换为酒馆需要的基础地址', () => {
+    assert.equal(normalizeApiBaseUrl('https://api.example.com/v1/chat/completions'), 'https://api.example.com/v1');
+    assert.throws(() => normalizeApiBaseUrl('file:///tmp/api'));
+});
+
+test('模型列表兼容 OpenAI data 格式并去重排序', () => {
+    assert.deepEqual(extractModelIds({ data: [{ id: 'model-b' }, { id: 'model-a' }, { id: 'model-a' }] }), ['model-a', 'model-b']);
+});
+
+test('设定版本历史限制数量且不重复保存相同正文', () => {
+    const state = createEmptyState();
+    addRevision(state, '版本一', { kind: 'manual_save' });
+    addRevision(state, '版本一', { kind: 'manual_save' });
+    assert.equal(state.revisions.length, 1);
+    for (let index = 0; index < 25; index += 1) addRevision(state, `版本${index}`, { kind: 'snapshot' });
+    assert.equal(state.revisions.length, 20);
+});
+
+test('后台审查明确区分正文错误与真实设定变化', () => {
+    const prompt = buildChangeDetectionPrompt({ memoryText: '设定', userMessage: '继续', assistantMessage: '正文' });
+    assert.match(prompt, /不等于设定发生变化/);
+    assert.match(prompt, /绝不能用它修改长期设定/);
+    assert.match(prompt, /正文一致性与最小纠错/);
 });

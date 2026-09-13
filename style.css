@@ -23,6 +23,17 @@
     line-height: 1.55;
 }
 
+#canon_keeper_settings input.text_pole,
+#canon_keeper_settings select.text_pole {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 38px;
+}
+
+#canon_keeper_settings .ck-section > *:not(summary) {
+    margin-top: 8px;
+}
+
 #canon_keeper_settings .ck-row {
     display: flex;
     flex-wrap: wrap;
@@ -94,6 +105,25 @@
     color: #f1bf68;
 }
 
+#canon_keeper_settings .ck-api-status {
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 70%, transparent);
+    overflow-wrap: anywhere;
+}
+
+#canon_keeper_settings .ck-api-status[data-kind="busy"] {
+    color: var(--SmartThemeQuoteColor);
+}
+
+#canon_keeper_settings .ck-api-status[data-kind="ok"] {
+    color: #74c991;
+}
+
+#canon_keeper_settings .ck-api-status[data-kind="error"] {
+    color: #ff9b8f;
+}
+
 #canon_keeper_settings .ck-list {
     display: flex;
     flex-direction: column;
@@ -104,10 +134,47 @@
 }
 
 #canon_keeper_settings .ck-fact,
-#canon_keeper_settings .ck-history-item {
+#canon_keeper_settings .ck-history-item,
+#canon_keeper_settings .ck-conflict,
+#canon_keeper_settings .ck-revision {
     padding: 8px 10px;
     border-left: 3px solid var(--SmartThemeQuoteColor);
     border-radius: 4px;
+    background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 70%, transparent);
+    overflow-wrap: anywhere;
+}
+
+#canon_keeper_settings #ck_relevance blockquote {
+    margin: 0;
+    padding: 8px 10px;
+    border-left: 3px solid var(--SmartThemeQuoteColor);
+    background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 60%, transparent);
+    white-space: pre-wrap;
+}
+
+#canon_keeper_settings .ck-conflict small,
+#canon_keeper_settings .ck-revision small {
+    display: block;
+    margin: 5px 0;
+    opacity: 0.8;
+}
+
+#canon_keeper_settings .ck-revision .menu_button {
+    display: inline-flex;
+    width: auto;
+    min-width: 120px;
+    margin-top: 6px;
+    writing-mode: horizontal-tb !important;
+    white-space: nowrap !important;
+    word-break: keep-all !important;
+}
+
+#canon_keeper_settings .ck-diagnostics {
+    display: grid;
+    gap: 6px;
+    margin-top: 8px;
+    padding: 10px;
+    border-radius: 6px;
     background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 70%, transparent);
     overflow-wrap: anywhere;
 }

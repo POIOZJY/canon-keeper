@@ -7,13 +7,44 @@
         <div class="inline-drawer-content ck-panel">
             <div id="ck_no_chat" class="ck-notice is-hidden">请先打开一个角色聊天，再编辑设定。</div>
 
+            <details class="ck-section">
+                <summary><strong>插件独立 API（可选）</strong></summary>
+                <div class="ck-help">不配置时，所有后台活动使用酒馆主 API。配置并选择模型后，生成前检索、正文审查、自动纠错、设定更新和冲突检查全部改用此 API。密钥由酒馆的密钥系统保存，不写入聊天或导出备份。</div>
+                <label for="ck_aux_url">OpenAI 兼容 API 基础 URL</label>
+                <input id="ck_aux_url" class="text_pole" type="url" inputmode="url" placeholder="例如：https://api.deepseek.com 或 https://example.com/v1">
+                <div class="ck-help">填写基础地址即可，不要填写具体模型名称；插件会通过酒馆后端读取 /models，并在请求时使用 /chat/completions。</div>
+                <label for="ck_aux_key">API 密钥</label>
+                <input id="ck_aux_key" class="text_pole" type="password" autocomplete="new-password" placeholder="首次连接或更换密钥时填写">
+                <div class="ck-row">
+                    <button id="ck_aux_connect" class="menu_button">连接并获取模型</button>
+                    <button id="ck_aux_clear" class="menu_button redWarningBG">清除独立 API</button>
+                </div>
+                <label for="ck_aux_model">连接成功后选择模型</label>
+                <select id="ck_aux_model" class="text_pole" disabled>
+                    <option value="">连接后加载模型列表</option>
+                </select>
+                <div id="ck_aux_status" class="ck-api-status" data-kind="idle">未配置：插件使用酒馆主 API</div>
+            </details>
+
             <label class="checkbox_label">
                 <input id="ck_enabled" class="ck-requires-chat" type="checkbox">
                 <span>启用设定注入</span>
             </label>
             <label class="checkbox_label">
+                <input id="ck_preflight_enabled" class="ck-requires-chat" type="checkbox">
+                <span>生成前逐字提取本轮相关设定并加强注入</span>
+            </label>
+            <label class="checkbox_label">
                 <input id="ck_auto_update" class="ck-requires-chat" type="checkbox">
-                <span>正文完成后静默检查长期变化</span>
+                <span>正文完成后静默审查冲突并检查长期变化</span>
+            </label>
+            <label class="checkbox_label">
+                <input id="ck_auto_correct" class="ck-requires-chat" type="checkbox">
+                <span>发现正文违反设定时执行精确最小纠错</span>
+            </label>
+            <label class="checkbox_label">
+                <input id="ck_conflict_check" class="ck-requires-chat" type="checkbox">
+                <span>保存新基准后检查设定内部矛盾和重要歧义</span>
             </label>
             <label class="checkbox_label">
                 <input id="ck_allow_additions" class="ck-requires-chat" type="checkbox">
@@ -48,6 +79,16 @@
             </details>
 
             <details>
+                <summary><strong>本轮高相关设定原文</strong></summary>
+                <div id="ck_relevance" class="ck-list"></div>
+            </details>
+
+            <details>
+                <summary><strong>设定内部冲突与歧义</strong></summary>
+                <div id="ck_conflicts" class="ck-list"></div>
+            </details>
+
+            <details>
                 <summary><strong>剧情确认的长期补充</strong></summary>
                 <div id="ck_additions" class="ck-list"></div>
             </details>
@@ -56,6 +97,16 @@
                 <summary><strong>后台检查、修改与回滚记录</strong></summary>
                 <div id="ck_history" class="ck-list"></div>
                 <button id="ck_clear_auto" class="menu_button redWarningBG ck-requires-chat">清空所有自动记录</button>
+            </details>
+
+            <details>
+                <summary><strong>设定版本历史</strong></summary>
+                <div id="ck_revisions" class="ck-list"></div>
+            </details>
+
+            <details>
+                <summary><strong>注入与 API 诊断</strong></summary>
+                <div id="ck_diagnostics" class="ck-diagnostics"></div>
             </details>
         </div>
     </div>
