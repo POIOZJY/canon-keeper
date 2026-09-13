@@ -6,7 +6,6 @@ const DEFAULTS = Object.freeze({
     version: STATE_VERSION,
     enabled: true,
     autoUpdate: true,
-    preflightEnabled: true,
     autoCorrect: true,
     conflictCheck: true,
     allowAdditions: true,
@@ -15,7 +14,6 @@ const DEFAULTS = Object.freeze({
     transactions: [],
     analyzed: [],
     revisions: [],
-    relevance: null,
     conflictReport: null,
     updatedAt: 0,
     serial: 0,
@@ -31,7 +29,6 @@ export function normalizeState(raw) {
     state.version = STATE_VERSION;
     state.enabled = state.enabled !== false;
     state.autoUpdate = state.autoUpdate !== false;
-    state.preflightEnabled = state.preflightEnabled !== false;
     state.autoCorrect = state.autoCorrect !== false;
     state.conflictCheck = state.conflictCheck !== false;
     state.allowAdditions = state.allowAdditions !== false;
@@ -40,7 +37,8 @@ export function normalizeState(raw) {
     state.transactions = Array.isArray(state.transactions) ? state.transactions.filter(Boolean) : [];
     state.analyzed = Array.isArray(state.analyzed) ? state.analyzed.filter(Boolean).slice(-1000) : [];
     state.revisions = Array.isArray(state.revisions) ? state.revisions.filter(Boolean).slice(-20) : [];
-    state.relevance = state.relevance && typeof state.relevance === 'object' ? state.relevance : null;
+    delete state.preflightEnabled;
+    delete state.relevance;
     state.conflictReport = state.conflictReport && typeof state.conflictReport === 'object' ? state.conflictReport : null;
     state.updatedAt = Number(state.updatedAt) || 0;
     state.serial = Number(state.serial) || 0;
@@ -146,28 +144,6 @@ export function applyBodyEdits(body, rawEdits, { memoryText } = {}) {
         value = value.slice(0, item.start) + item.newText + value.slice(item.end);
     }
     return { value, applied: value !== original, errors: [] };
-}
-
-export function validateExactExcerpts(memoryText, rawExcerpts, { maxItems = 12, maxChars = 5000 } = {}) {
-    const memory = String(memoryText ?? '');
-    const excerpts = [];
-    let total = 0;
-    for (const raw of Array.isArray(rawExcerpts) ? rawExcerpts : []) {
-        const excerpt = String(raw ?? '').trim();
-        if (!excerpt || !memory.includes(excerpt)) continue;
-        // Expand to whole paragraphs: conditions and exceptions may follow a sentence.
-        // Ambiguous occurrences are not strengthened without a unique location.
-        if (countExact(memory, excerpt) !== 1) continue;
-        const start = memory.indexOf(excerpt);
-        const left = memory.lastIndexOf('\n', start - 1) + 1;
-        const nextLine = memory.indexOf('\n', start + excerpt.length);
-        const expanded = memory.slice(left, nextLine < 0 ? memory.length : nextLine).trim();
-        if (!expanded || expanded.length > maxChars || excerpts.includes(expanded)) continue;
-        if (excerpts.length >= maxItems || total + expanded.length > maxChars) continue;
-        excerpts.push(expanded);
-        total += expanded.length;
-    }
-    return excerpts;
 }
 
 export function addRevision(state, text, { kind = 'snapshot', note = '', sourceFingerprint = '' } = {}) {
@@ -516,7 +492,6 @@ export function snapshotState(state) {
 export function restoreRevision(state, revision) {
     if (revision.snapshot) Object.assign(state, structuredClone(revision.snapshot));
     else Object.assign(state, { baselineText: revision.text, transactions: [], analyzed: [], corrections: [] });
-    state.relevance = null;
     state.conflictReport = null;
 }
 
@@ -529,7 +504,6 @@ export function rebaseState(state, text, activeFingerprints) {
         sourceIndex: state.transactions.find(tx => tx.sourceFingerprint === item.sourceFingerprint)?.sourceIndex ?? 0,
         operations: [{ type: 'add_long_term_fact', id: item.id, text: item.text, reason: item.reason }],
     }));
-    state.relevance = null;
     state.conflictReport = null;
 }
 
@@ -563,8 +537,7 @@ export function parseBackup(payload) {
         || typeof item.id !== 'string' || typeof item.text !== 'string'))) throw new Error('备份版本记录无效');
     for (const revision of raw.revisions ?? []) if (revision.snapshot) checkCore(revision.snapshot);
     const state = normalizeState(structuredClone(raw));
-    // Relevance/conflict reports are ephemeral and must be revalidated locally.
-    state.relevance = null;
+    // Conflict reports are ephemeral and must be revalidated locally.
     state.conflictReport = null;
     materializeState(state, new Set(state.transactions.map(tx => tx.sourceFingerprint)));
     return state;

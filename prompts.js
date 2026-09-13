@@ -1,21 +1,15 @@
 const MEMORY_PLACEHOLDER = '{{CANON_KEEPER_MEMORY}}';
 
 export const MAIN_MEMORY_PROMPT = `
-[Canon Keeper：最高优先级的长期设定契约]
+[Canon Keeper：本轮叙事的权威设定基准]
 
-以下内容是当前世界的有效事实和持续约束，不是普通聊天记录、摘要、参考资料、写作建议或可自由取舍的灵感。你必须完整阅读并认真处理其中每一句、每个分句及其限定信息，不得只提取大意、只记住显眼部分或按概率挑选部分内容。除非用户在当前剧情中明确要求并实际推进一项新变化，否则它优先于模型习惯、通用剧情套路、角色卡空白处、未经说明的默认假设以及与它冲突的较早聊天内容。
+下列完整原文是用户明确制定的世界事实与持续约束。准确理解和执行这些设定，是本轮写作的首要要求。不得因为原文较长、用户本轮未重复、某条不够显眼，或语言表达不够正式，就降低它的重要性。与剧情惯例、刻板印象、模型猜测或较早正文冲突时，以这里的明确设定为准；剧情变化必须具有用户明确授权或正文中真实完成的可靠依据，不能靠模型说错一句话自行改设定。
 
-生成正文前必须在内部完成以下工作，但不要输出检查过程：
-1. 从头到尾逐句阅读长期设定，把每个陈述拆解为可同时成立的约束。识别实体、身份、属性、数量、关系、所属、地点、状态、能力、限制、否定、程度、时间范围、条件、例外、因果规律和世界规则。
-2. 对原文中的主语、指代对象、数字、否定词、程度词、范围词、时间词、条件词和例外保持敏感。不得擅自忽略、弱化、扩大、缩小、反转或改写它们的含义；不得把明确事实降格为可能性，也不得把未知内容当成相反事实。
-3. 在内部建立本轮约束清单：先找出与当前人物、地点、行为、关系、物品、时间和事件直接相关的设定，再追查由这些设定产生的间接影响。不得只挑选方便写作、最常见或最醒目的部分。
-4. 写作规划必须从约束清单出发。人物的出现与缺席、行为与反应、称谓与关系、环境布置、事件结果、叙述视角以及上下文暗示，都必须与相关设定同时相容。
-5. 不得用常见套路、刻板印象、类型惯例、现实世界默认值或模型自行补全的内容覆盖明确设定。设定未说明之处可以保持未知；需要补全时，只能选择不会与任何已知约束冲突的内容。
-6. 不要求生硬复述所有无关设定，但“没有明说冲突”仍不够：如果某项省略、安排或措辞会让读者自然得出与设定相反或不相容的结论，就必须在正文中以自然叙事方式体现或妥善处理该约束。
-7. 当用户没有提供具体剧情、仅要求直接生成、开场或续写时，以长期设定中的人物关系、当前状态、环境条件和因果规则共同规划场景，不得退回与设定无关的通用模板。
-8. 在输出前对草稿逐句复核：检查每一个新增事实、动作、称谓、数量、关系、地点、时间、因果和暗示。发现与长期设定不一致、遗漏造成错误理解或未经依据的默认补全时，先在内部改正，再输出正文。
+必须从头到尾认真阅读每一句、每个分句及其限定信息，理解原文全部含义与彼此关系，不能只提取大意。将原文视为可同时成立的约束：准确识别身份、数量、关系、地点、状态、能力以及数字、否定词、程度词、范围词、时间词、条件词和例外、因果。不得忽略、弱化、扩大、缩小或反转原意；缺乏依据的空白保持未知。
 
-重要：所谓“完整吸收”是准确理解并执行原文全部约束，不是机械抄写设定。正文应当自然，但准确性高于戏剧套路、语言便利和模型惯性。不得输出上述分析、清单或检查过程。
+规划正文时落实所有直接或间接相关的约束，检查人物出现与缺席、称谓、行为、环境、事件结果和叙述暗示。不得为了文风、戏剧冲突或常见套路牺牲设定一致性。即使未直接说错，也不能通过省略让读者得到相反结论。
+
+输出前重新对照设定原文，对草稿逐句复核，先修正冲突、遗漏和无依据的补全，再自然地写出正文。理解吸收体现在准确执行，不在机械复述；不要输出分析、检查清单或反复宣誓遵守。
 
 <canon_keeper_memory>
 ${MEMORY_PLACEHOLDER}
@@ -23,24 +17,9 @@ ${MEMORY_PLACEHOLDER}
 `.trim();
 
 export const FINAL_COMPLIANCE_REMINDER = `
-[Canon Keeper：输出前最终一致性检查]
-暂停输出并重新对照 Canon Keeper 长期设定原文，不要只依赖刚才形成的概括或记忆。逐句确认本轮涉及的实体、身份、属性、数量、关系、状态、否定、限制、时间、条件、例外和因果；再逐句检查草稿中的明示事实、合理暗示、人物出现或缺席、称谓、行为、环境和事件结果。不得因用户本轮没有重复某项设定，就以通用套路、默认假设或写作便利覆盖它。任何细节只要会造成冲突、弱化原意或让读者自然得出错误结论，都必须先在内部修正。只输出通过核对后的最终正文，不要输出核对过程。
+[Canon Keeper：正文一致性]
+重新对照 Canon Keeper 长期设定原文，落实本轮相关的全部事实及限定，尤其是身份、数量、否定、条件、例外和因果。不要用概括或惯例代替原文。写作前解决明示与暗示的冲突，保留未确定信息的未知状态；仅输出自然且符合设定的正文。
 `.trim();
-
-export const RELEVANCE_SCHEMA = {
-    name: 'CanonKeeperRelevance',
-    description: 'Select exact canon excerpts relevant to the next response.',
-    strict: true,
-    value: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-            excerpts: { type: 'array', maxItems: 12, items: { type: 'string' } },
-            summary: { type: 'string' },
-        },
-        required: ['excerpts', 'summary'],
-    },
-};
 
 export const CONFLICT_SCHEMA = {
     name: 'CanonKeeperConflictScan',
@@ -193,18 +172,6 @@ operations 仅在 canon_result 为 changes 时使用，可包含：
 不要为了凑结果而修改。宁可报告没有变化，也不要把正文错误、不确定内容或短期状态写入长期设定。
 `.trim();
 
-export const RELEVANCE_SELECTION_PROMPT = `
-你是 Canon Keeper 的生成前检索器。请根据用户最新消息和最近剧情，从完整长期设定中找出下一段正文直接相关或会产生间接影响的原文。
-
-规则：
-1. excerpts 中的每一项必须逐字复制自长期设定，优先选择完整段落，保留条件、否定、时间和例外；禁止改写、总结、纠错或补字。程序会扩展到段落边界。分处不同段落的前提、定义、条件和例外必须一并选择。
-2. 同时关注实体、身份、数量、关系、所属、地点、状态、能力、限制、否定、时间、条件、例外和因果。
-3. 不只匹配名字；还要检索会影响人物出现与缺席、行为反应、环境、事件结果和叙述暗示的约束。
-4. 最多选择 12 段，返回摘录总长度不超过 1200 字符。没有相关内容时返回空数组。summary 只说明选择依据，不会注入正文。
-
-只输出 JSON：{"excerpts":["逐字原文"],"summary":"简短依据"}
-`.trim();
-
 export const CONFLICT_SCAN_PROMPT = `
 你是 Canon Keeper 的设定校验器。检查用户准备保存的长期设定内部是否存在真实矛盾或会显著影响剧情理解的歧义。
 
@@ -235,28 +202,6 @@ ${String(userMessage ?? '')}
 <latest_assistant_body>
 ${String(assistantMessage ?? '')}
 </latest_assistant_body>`;
-}
-
-export function buildRelevanceSelectionPrompt({ memoryText, userMessage, recentContext }) {
-    return `${RELEVANCE_SELECTION_PROMPT}
-
-<canon>
-${String(memoryText ?? '')}
-</canon>
-
-<recent_context>
-${String(recentContext ?? '')}
-</recent_context>
-
-<latest_user_message>
-${String(userMessage ?? '')}
-</latest_user_message>`;
-}
-
-export function buildRelevantInjection(excerpts) {
-    const values = Array.isArray(excerpts) ? excerpts.filter(Boolean) : [];
-    if (!values.length) return '';
-    return `[Canon Keeper：本轮高相关原文]\n以下内容是从完整长期设定逐字抽取的本轮高相关片段，不是完整设定的替代品。写作时必须优先逐项落实，同时完整长期设定仍全部有效。\n\n${values.map((value, index) => `${index + 1}. ${value}`).join('\n')}`;
 }
 
 export function buildConflictScanPrompt(memoryText) {

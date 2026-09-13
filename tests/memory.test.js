@@ -13,13 +13,11 @@ import {
     parseModelJson,
     normalizeApiBaseUrl,
     resolveContextLimit,
-    validateExactExcerpts,
     validateTransaction as validateRawTransaction,
 } from '../memory.js';
 import {
     buildChangeDetectionPrompt,
     buildInjectionPrompt,
-    buildRelevantInjection,
     FINAL_COMPLIANCE_REMINDER,
 } from '../prompts.js';
 
@@ -175,17 +173,6 @@ test('Chat Completion 百分比使用独立的上下文上限', () => {
         maxContext: 32768,
         chatCompletionSettings: { openai_max_context: 200000 },
     }), 32768);
-});
-
-test('本轮相关设定只能采用长期设定中的逐字原文', () => {
-    const memory = '角色A住在北境。\n角色B不能使用魔法。';
-    const excerpts = validateExactExcerpts(memory, [
-        '角色B不能使用魔法。',
-        '角色A居住在北境。',
-        '角色B不能使用魔法。',
-    ]);
-    assert.deepEqual(excerpts, ['角色B不能使用魔法。']);
-    assert.match(buildRelevantInjection(excerpts), /角色B不能使用魔法/);
 });
 
 test('正文纠错只接受唯一存在的精确最小替换', () => {

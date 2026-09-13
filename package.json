@@ -1,10 +1,10 @@
 {
   "name": "sillytavern-canon-keeper",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "private": true,
   "type": "module",
   "scripts": {
     "test": "node --test",
-    "check": "node --check index.js && node --check memory.js && node --check prompts.js && node --check api-client.js"
+    "check": "node --check index.js && node --check memory.js && node --check prompts.js && node --check api-client.js && node --check authoring.js"
   }
 }

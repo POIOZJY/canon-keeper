@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createEmptyState,validateTransaction,applyBodyEdits,validateExactExcerpts,materializeState,formatEffectiveMemory,addRevision,restoreRevision,rebaseState,parseBackup,messageFingerprint} from '../memory.js';
+import {createEmptyState,validateTransaction,applyBodyEdits,materializeState,formatEffectiveMemory,addRevision,restoreRevision,rebaseState,parseBackup,messageFingerprint} from '../memory.js';
 import {buildInjectionPrompt} from '../prompts.js';
 import {harness,deferred,tick,assistant,user,noChange,operation} from './harness.js';
 
@@ -17,11 +17,6 @@ test('所有替换保留美元特殊序列的字面文本',()=>{
  assert.equal(applyBodyEdits('角色推开门。',[{old_text:'推开',new_text:'$&'}]).value,'角色$&门。');
  const state=createEmptyState();state.baselineText='角色A是女的。';const {transaction}=transact(state,operation({new_text:'$&'}));
  assert.ok(transaction);state.transactions.push(transaction);assert.equal(materializeState(state,new Set(['m'])).userText,'角色A是$&的。');
-});
-test('摘录扩展到完整段落，保留条件和后续例外',()=>{
- const text='只有持证时，角色A可以施法。例外是满月期间禁止施法。';
- assert.deepEqual(validateExactExcerpts(text,['角色A可以施法']),[text]);
- assert.deepEqual(validateExactExcerpts('角色A可以施法\n角色A可以施法',['角色A可以施法']),[]);
 });
 test('长期变化必须有最新正文证据，不能使用自评分代替',()=>{
  const state=createEmptyState();state.baselineText='角色A是女的。';
@@ -60,12 +55,6 @@ test('审计期间编辑正文，过期修正必须丢弃',async()=>{
  const h=harness(),d=deferred();h.respond(()=>d.promise);const p=h.run('analyzeAssistantMessage(1)');
  h.current.chat[1].mes='用户编辑后角色推开门。';d.resolve({raw:JSON.stringify({...noChange,consistency:'violation',body_edits:[{old_text:'推开',new_text:'关上',canon_quote:'角色不能开门。'}]}),route:'aux'});await p;
  assert.equal(h.current.chat[1].mes,'用户编辑后角色推开门。');assert.equal(h.saved.length,0);
-});
-test('前置拦截器检索当前新用户消息，剧情变化会使缓存失效',async()=>{
- const h=harness();h.current.chat.push(user('本轮新问题','u2'));h.respond(async()=>({raw:JSON.stringify({excerpts:['角色不能开门。'],summary:''}),route:'aux'}));
- await h.env.canonKeeperInterceptor([],1000,()=>{},'normal');assert.ok(h.requests[0].prompt.includes('<latest_user_message>\n本轮新问题'));
- await h.env.canonKeeperInterceptor([],1000,()=>{},'normal');assert.equal(h.requests.length,1);
- h.current.chat.push(assistant('剧情已经改变','a2'));await h.env.canonKeeperInterceptor([],1000,()=>{},'continue');assert.equal(h.requests.length,2);
 });
 test('重查从回复之前的设定开始，成功无变化会撤销旧事务',async()=>{
  const h=harness(),msg=h.current.chat[1],fp=messageFingerprint(msg);const state=h.current.chatMetadata.canon_keeper_state;

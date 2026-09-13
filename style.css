@@ -1,241 +1,64 @@
-#canon_keeper_settings {
-    box-sizing: border-box;
-    grid-column: 1 / -1;
-    flex: 1 0 100%;
-    width: 100%;
-    min-width: 0;
+/* Scope component styles to avoid inheriting host button dimensions or vertical text. */
+#canon_keeper_settings { width: 100%; min-width: 0; grid-column: 1 / -1; flex: 1 0 100%; }
+#canon_keeper_settings *, #ck_author_dialog, #ck_author_dialog * { box-sizing: border-box; }
+#canon_keeper_settings .ck-panel, #canon_keeper_settings .ck-section-body, #ck_author_dialog .ck-dialog-body { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+#canon_keeper_settings .ck-panel { padding: 12px 0 4px; }
+#canon_keeper_settings .ck-label { font-weight: 600; }
+#canon_keeper_settings .ck-toggle { display: flex; align-items: flex-start; gap: 9px; margin: 0; line-height: 1.5; }
+#canon_keeper_settings .ck-toggle input { flex: 0 0 auto; width: 16px; height: 16px; margin: 4px 0 0; }
+#canon_keeper_settings .ck-main-toggle { align-items: center; font-weight: 600; }
+#canon_keeper_settings .ck-input, #ck_author_dialog .ck-input {
+  width: 100% !important; min-width: 0 !important; max-width: 100% !important;
+  padding: 10px 12px; border: 1px solid color-mix(in srgb, currentColor 22%, transparent); border-radius: 8px;
+  color: var(--SmartThemeBodyColor, #ddd); background: var(--SmartThemeBlurTintColor, #202126); font: inherit;
+  writing-mode: horizontal-tb !important; text-orientation: mixed !important;
 }
-
-#canon_keeper_settings .ck-panel {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    box-sizing: border-box;
-    width: 100%;
-    min-width: 0;
+#canon_keeper_settings textarea.ck-input, #ck_author_dialog textarea.ck-input { display: block; resize: vertical; line-height: 1.65; white-space: pre-wrap; overflow-wrap: break-word; }
+#canon_keeper_settings #ck_memory_text { min-height: 200px; }
+#canon_keeper_settings .ck-actions, #ck_author_dialog .ck-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr)); gap: 8px; min-width: 0; }
+#canon_keeper_settings .ck-button, #ck_author_dialog .ck-button {
+  display: inline-flex !important; align-items: center !important; justify-content: center !important;
+  flex: 0 0 auto !important; width: auto !important; min-width: 0 !important; max-width: 100% !important;
+  height: auto !important; min-height: 40px !important; padding: 9px 12px !important; margin: 0 !important;
+  font: inherit !important; font-size: .94em !important; line-height: 1.45 !important;
+  writing-mode: horizontal-tb !important; text-orientation: mixed !important;
+  white-space: normal !important; word-break: normal !important; overflow-wrap: normal !important; letter-spacing: normal !important;
+  text-align: center !important; color: inherit; background: color-mix(in srgb, currentColor 6%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent); border-radius: 8px; cursor: pointer;
 }
-
-#canon_keeper_settings textarea {
-    box-sizing: border-box;
-    width: 100%;
-    min-height: clamp(180px, 32vh, 360px);
-    resize: vertical;
-    line-height: 1.55;
-}
-
-#canon_keeper_settings input.text_pole,
-#canon_keeper_settings select.text_pole {
-    box-sizing: border-box;
-    width: 100%;
-    min-height: 38px;
-}
-
-#canon_keeper_settings .ck-section > *:not(summary) {
-    margin-top: 8px;
-}
-
-#canon_keeper_settings .ck-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-}
-
-#canon_keeper_settings .ck-row > .menu_button {
-    box-sizing: border-box;
-    flex: 1 1 150px;
-    width: auto;
-    min-width: 120px;
-    max-width: none;
-    min-height: 38px;
-    writing-mode: horizontal-tb !important;
-    text-orientation: mixed !important;
-    white-space: nowrap !important;
-    word-break: keep-all !important;
-    overflow-wrap: normal !important;
-    line-height: 1.25 !important;
-    text-align: center;
-    justify-content: center;
-}
-
-#canon_keeper_settings .ck-limit-row input {
-    width: 72px;
-}
-
-#canon_keeper_settings .ck-help,
-#canon_keeper_settings .ck-empty {
-    opacity: 0.75;
-    font-size: 0.9em;
-}
-
-#canon_keeper_settings .ck-notice {
-    padding: 10px;
-    border: 1px solid var(--SmartThemeQuoteColor);
-    border-radius: 6px;
-}
-
-#canon_keeper_settings .is-hidden {
-    display: none;
-}
-
-#canon_keeper_settings .ck-meta {
-    display: flex;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 8px 10px;
-    border-radius: 6px;
-    background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 80%, transparent);
-    font-size: 0.9em;
-}
-
-#canon_keeper_settings #ck_status[data-kind="busy"] {
-    color: var(--SmartThemeQuoteColor);
-}
-
-#canon_keeper_settings #ck_status[data-kind="ok"] {
-    color: #74c991;
-}
-
-#canon_keeper_settings #ck_status[data-kind="error"],
-#canon_keeper_settings .ck-warning {
-    color: #ff9b8f;
-}
-
-#canon_keeper_settings #ck_status[data-kind="warning"] {
-    color: #f1bf68;
-}
-
-#canon_keeper_settings .ck-api-status {
-    padding: 8px 10px;
-    border-radius: 6px;
-    background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 70%, transparent);
-    overflow-wrap: anywhere;
-}
-
-#canon_keeper_settings .ck-api-status[data-kind="busy"] {
-    color: var(--SmartThemeQuoteColor);
-}
-
-#canon_keeper_settings .ck-api-status[data-kind="ok"] {
-    color: #74c991;
-}
-
-#canon_keeper_settings .ck-api-status[data-kind="error"] {
-    color: #ff9b8f;
-}
-
-#canon_keeper_settings .ck-list {
-    display: flex;
-    flex-direction: column;
-    gap: 7px;
-    margin: 8px 0;
-    max-height: 260px;
-    overflow: auto;
-}
-
-#canon_keeper_settings .ck-fact,
-#canon_keeper_settings .ck-history-item,
-#canon_keeper_settings .ck-conflict,
-#canon_keeper_settings .ck-revision {
-    padding: 8px 10px;
-    border-left: 3px solid var(--SmartThemeQuoteColor);
-    border-radius: 4px;
-    background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 70%, transparent);
-    overflow-wrap: anywhere;
-}
-
-#canon_keeper_settings #ck_relevance blockquote {
-    margin: 0;
-    padding: 8px 10px;
-    border-left: 3px solid var(--SmartThemeQuoteColor);
-    background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 60%, transparent);
-    white-space: pre-wrap;
-}
-
-#canon_keeper_settings .ck-conflict small,
-#canon_keeper_settings .ck-revision small {
-    display: block;
-    margin: 5px 0;
-    opacity: 0.8;
-}
-
-#canon_keeper_settings .ck-revision .menu_button {
-    display: inline-flex;
-    width: auto;
-    min-width: 120px;
-    margin-top: 6px;
-    writing-mode: horizontal-tb !important;
-    white-space: nowrap !important;
-    word-break: keep-all !important;
-}
-
-#canon_keeper_settings .ck-diagnostics {
-    display: grid;
-    gap: 6px;
-    margin-top: 8px;
-    padding: 10px;
-    border-radius: 6px;
-    background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 70%, transparent);
-    overflow-wrap: anywhere;
-}
-
-#canon_keeper_settings .ck-history-item.is-inactive {
-    opacity: 0.55;
-    border-left-color: currentColor;
-}
-
-#canon_keeper_settings .ck-file-button {
-    cursor: pointer;
-}
-
-#canon_keeper_settings .ck-file-button input {
-    display: none;
-}
-
-#canon_keeper_settings .ck-prompt-preview,
-#canon_keeper_settings .ck-raw pre {
-    box-sizing: border-box;
-    width: 100%;
-    max-height: 280px;
-    margin: 8px 0;
-    padding: 10px;
-    overflow: auto;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
-    border-radius: 6px;
-    font-size: 0.88em;
-    line-height: 1.45;
-}
-
-#canon_keeper_settings .ck-history-note {
-    margin-top: 4px;
-    opacity: 0.8;
-}
-
-#canon_keeper_settings .ck-raw summary {
-    margin-top: 6px;
-    cursor: pointer;
-    opacity: 0.8;
-}
-
-#canon_keeper_settings #ck_clear_auto {
-    display: inline-flex;
-    width: auto;
-    min-width: 150px;
-    writing-mode: horizontal-tb !important;
-    white-space: nowrap !important;
-    word-break: keep-all !important;
-}
-
-@media (max-width: 700px) {
-    #canon_keeper_settings .ck-row > .menu_button {
-        flex-basis: calc(50% - 8px);
-        min-width: 0;
-        white-space: normal !important;
-    }
-
-    #canon_keeper_settings .ck-meta {
-        flex-direction: column;
-    }
-}
+#canon_keeper_settings .ck-actions > .ck-button, #ck_author_dialog .ck-actions > .ck-button { width: 100% !important; }
+#canon_keeper_settings .ck-primary, #ck_author_dialog .ck-primary { background: color-mix(in srgb, var(--SmartThemeQuoteColor, #8db8ad) 24%, transparent); border-color: var(--SmartThemeQuoteColor, #8db8ad); }
+#canon_keeper_settings .ck-button:hover, #ck_author_dialog .ck-button:hover { filter: brightness(1.15); }
+#canon_keeper_settings .ck-button:disabled, #ck_author_dialog .ck-button:disabled { opacity: .45; cursor: default; }
+#canon_keeper_settings :focus-visible, #ck_author_dialog :focus-visible { outline: 2px solid var(--SmartThemeQuoteColor, #8db8ad); outline-offset: 2px; }
+#canon_keeper_settings .ck-help, #ck_author_dialog .ck-help, #canon_keeper_settings .ck-empty { font-size: .86em; opacity: .73; line-height: 1.6; margin: 0; }
+#canon_keeper_settings .ck-status, #ck_author_dialog .ck-status { font-size: .88em; line-height: 1.6; overflow-wrap: anywhere; }
+#canon_keeper_settings [data-kind="error"], #ck_author_dialog [data-kind="error"], #canon_keeper_settings .ck-warning { color: #e99a91; }
+#canon_keeper_settings [data-kind="warning"], #ck_author_dialog [data-kind="warning"] { color: #d9b677; }
+#canon_keeper_settings [data-kind="ok"], #ck_author_dialog [data-kind="ok"] { color: #8fbfaa; }
+#canon_keeper_settings .ck-section { border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent); padding-top: 10px; }
+#canon_keeper_settings summary, #ck_author_dialog summary { cursor: pointer; line-height: 1.6; padding: 3px 0; overflow-wrap: break-word; }
+#canon_keeper_settings .ck-section > summary { font-weight: 600; }
+#canon_keeper_settings .ck-section-body { padding: 10px 0 4px; }
+#canon_keeper_settings .ck-limit-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#canon_keeper_settings .ck-limit-row .ck-input { width: 76px !important; }
+#canon_keeper_settings .ck-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; max-height: 340px; overflow: auto; min-width: 0; }
+#canon_keeper_settings .ck-fact, #canon_keeper_settings .ck-history-item, #canon_keeper_settings .ck-conflict, #canon_keeper_settings .ck-revision { padding: 10px; border-radius: 6px; background: color-mix(in srgb, currentColor 5%, transparent); overflow-wrap: anywhere; }
+#canon_keeper_settings .ck-history-item .ck-button, #canon_keeper_settings .ck-revision .ck-button { margin-top: 8px !important; }
+#canon_keeper_settings .ck-history-note, #canon_keeper_settings .ck-conflict small { display: block; font-size: .86em; opacity: .8; margin-top: 4px; }
+#canon_keeper_settings .is-inactive { opacity: .65; }
+#canon_keeper_settings .ck-prompt-preview, #canon_keeper_settings .ck-list pre, #ck_author_dialog .ck-explanation { white-space: pre-wrap; word-break: normal; overflow-wrap: anywhere; max-width: 100%; font: inherit; font-size: .88em; line-height: 1.6; }
+#canon_keeper_settings .ck-prompt-preview { max-height: 300px; overflow: auto; padding: 10px; border: 1px solid color-mix(in srgb, currentColor 15%, transparent); border-radius: 6px; }
+#canon_keeper_settings .ck-diagnostics { display: grid; gap: 5px; font-size: .86em; margin-top: 8px; }
+#canon_keeper_settings .ck-danger { color: #e99a91; }
+#canon_keeper_settings .ck-danger-zone { padding-top: 4px; }
+#canon_keeper_settings .ck-file-button input, #canon_keeper_settings .is-hidden { display: none !important; }
+#ck_author_dialog { width: min(680px, calc(100vw - 24px)); max-width: calc(100vw - 24px); max-height: calc(100dvh - 24px); margin: auto; padding: 20px; border: 1px solid color-mix(in srgb, currentColor 22%, transparent); border-radius: 12px; background: var(--SmartThemeBlurTintColor, #202126); color: var(--SmartThemeBodyColor, #ddd); box-shadow: 0 16px 64px #0006; overflow: auto; font-family: inherit; }
+#ck_author_dialog::backdrop { background: #0008; }
+#ck_author_dialog .ck-dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+#ck_author_dialog h3 { margin: 0; font-size: 1.1em; }
+#ck_author_dialog .ck-close { min-width: 36px !important; min-height: 36px !important; padding: 4px !important; }
+#ck_author_dialog #ck_author_preview:not([hidden]) { display: flex; flex-direction: column; gap: 10px; }
+#ck_author_dialog [hidden] { display: none !important; }
+#ck_author_dialog .ck-quiet { background: transparent; }
+@media (max-width: 420px) { #ck_author_dialog { padding: 14px; } #canon_keeper_settings .ck-actions, #ck_author_dialog .ck-actions { grid-template-columns: 1fr; } }

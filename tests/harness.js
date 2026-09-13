@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import * as memory from '../memory.js';
 import * as prompts from '../prompts.js';
+import * as authoring from '../authoring.js';
 
 export const noChange = { consistency: 'consistent', canon_result: 'no_change', body_edits: [], operations: [], summary: '' };
 export function deferred() { let resolve, reject; const promise = new Promise((a,b) => { resolve=a; reject=b; }); return {promise,resolve,reject}; }
@@ -13,7 +14,7 @@ export function operation(overrides = {}) { return {type:'replace_exact',old_tex
 export function harness() {
     const handlers = new Map(); const nodes = new Map(); const requests=[]; const injections={}; const saved=[];
     const node = selector => {
-        if (!nodes.has(selector)) nodes.set(selector,{value:'',checked:false,disabled:false,innerHTML:'',textContent:'',dataset:{},classList:{toggle(){},remove(){}},events:{},addEventListener(event,fn){this.events[event]=fn;},insertAdjacentHTML(){},replaceChildren(){},add(){}});
+        if (!nodes.has(selector)) nodes.set(selector,{value:'',checked:false,disabled:false,hidden:false,open:false,innerHTML:'',textContent:'',dataset:{},showModal(){this.open=true;},close(){this.open=false;},focus(){},classList:{toggle(){},remove(){}},events:{},addEventListener(event,fn){this.events[event]=fn;},insertAdjacentHTML(){},replaceChildren(){},add(){}});
         return nodes.get(selector);
     };
     const createChat = (id, chat = [user(),assistant()]) => ({ characterId:0, chatId:id,
@@ -25,7 +26,7 @@ export function harness() {
         renderExtensionTemplateAsync:async()=>'',getRequestHeaders:()=>({}),saveSettingsDebounced(){},
     });
     let current=createChat('A'); let responder=async()=>({raw:JSON.stringify(noChange),route:'aux'});
-    const env={...memory,...prompts,structuredClone,console:{...console,error(){},warn(){}},AbortController,setTimeout,clearTimeout,Option:class{},
+    const env={...memory,...prompts,...authoring,structuredClone,console:{...console,error(){},warn(){}},AbortController,setTimeout,clearTimeout,Option:class{},
         SillyTavern:{getContext:()=>current},document:{querySelector:node,querySelectorAll:()=>[],addEventListener(){},createElement:()=>({set textContent(v){this.innerHTML=String(v);}})},
         getGlobalSettings:()=>({auxApi:{url:'https://test.example',model:'test',secretId:'fake',connected:true,models:['test']}}),hasAuxApi:()=>true,activeApiLabel:()=> 'mock',
         connectAuxApi:async()=>[],clearAuxApi:async()=>{},selectAuxModel:()=>true,

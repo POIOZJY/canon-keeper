@@ -1,115 +1,88 @@
 <div id="canon_keeper_settings" class="extension_container">
-    <div class="inline-drawer">
-        <div class="inline-drawer-toggle inline-drawer-header">
-            <b>Canon Keeper 动态长期设定</b>
-            <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
-        </div>
-        <div class="inline-drawer-content ck-panel">
-            <div id="ck_no_chat" class="ck-notice is-hidden">请先打开一个角色聊天，再编辑设定。</div>
-
-            <details class="ck-section">
-                <summary><strong>插件独立 API（可选）</strong></summary>
-                <div class="ck-help">不配置时，所有后台活动使用酒馆主 API。配置并选择模型后，生成前检索、正文审查、自动纠错、设定更新和冲突检查全部改用此 API。密钥由酒馆的密钥系统保存，不写入聊天或导出备份。</div>
-                <label for="ck_aux_url">OpenAI 兼容 API 基础 URL</label>
-                <input id="ck_aux_url" class="text_pole" type="url" inputmode="url" placeholder="例如：https://api.deepseek.com 或 https://example.com/v1">
-                <div class="ck-help">填写基础地址即可，不要填写具体模型名称；插件会通过酒馆后端读取 /models，并在请求时使用 /chat/completions。</div>
-                <label for="ck_aux_key">API 密钥</label>
-                <input id="ck_aux_key" class="text_pole" type="password" autocomplete="new-password" placeholder="首次连接或更换密钥时填写">
-                <div class="ck-row">
-                    <button id="ck_aux_connect" class="menu_button">连接并获取模型</button>
-                    <button id="ck_aux_clear" class="menu_button redWarningBG">清除独立 API</button>
-                </div>
-                <label for="ck_aux_model">连接成功后选择模型</label>
-                <select id="ck_aux_model" class="text_pole" disabled>
-                    <option value="">连接后加载模型列表</option>
-                </select>
-                <div id="ck_aux_status" class="ck-api-status" data-kind="idle">未配置：插件使用酒馆主 API</div>
-            </details>
-
-            <label class="checkbox_label">
-                <input id="ck_enabled" class="ck-requires-chat" type="checkbox">
-                <span>启用设定注入</span>
-            </label>
-            <label class="checkbox_label">
-                <input id="ck_preflight_enabled" class="ck-requires-chat" type="checkbox">
-                <span>生成前逐字提取本轮相关设定并加强注入</span>
-            </label>
-            <label class="checkbox_label">
-                <input id="ck_auto_update" class="ck-requires-chat" type="checkbox">
-                <span>正文完成后静默审查冲突并检查长期变化</span>
-            </label>
-            <label class="checkbox_label">
-                <input id="ck_auto_correct" class="ck-requires-chat" type="checkbox">
-                <span>发现正文违反设定时执行精确最小纠错</span>
-            </label>
-            <label class="checkbox_label">
-                <input id="ck_conflict_check" class="ck-requires-chat" type="checkbox">
-                <span>保存新基准后检查设定内部矛盾和重要歧义</span>
-            </label>
-            <label class="checkbox_label">
-                <input id="ck_allow_additions" class="ck-requires-chat" type="checkbox">
-                <span>允许严格受限的长期事实新增</span>
-            </label>
-
-            <label for="ck_memory_text"><strong>当前用户设定</strong></label>
-            <textarea id="ck_memory_text" class="text_pole ck-requires-chat" rows="14" placeholder="在这里粘贴世界观、人物和长期设定……"></textarea>
-            <div class="ck-help">自动修改只做精确最小替换。手动保存将当前文字设为新基准；已确认补充及其来源关联会保留。旧状态进入版本历史。</div>
-
-            <div class="ck-row">
-                <button id="ck_save" class="menu_button ck-requires-chat">保存新基准（保留补充）</button>
-                <button id="ck_retry" class="menu_button ck-requires-chat">重查最后回复</button>
-                <button id="ck_export" class="menu_button ck-requires-chat">导出备份</button>
-                <label class="menu_button ck-file-button ck-requires-chat">导入备份<input id="ck_import" type="file" accept="application/json,.json"></label>
-            </div>
-
-            <div class="ck-row ck-limit-row">
-                <label for="ck_addition_ratio">自动补充区上限：</label>
-                <input id="ck_addition_ratio" class="text_pole ck-requires-chat" type="number" min="5" max="100" step="5">
-                <span>%（相对用户设定字符数）</span>
-            </div>
-
-            <div class="ck-meta">
-                <span id="ck_tokens">计划注入文本：0 tokens（相对酒馆设置上限）</span>
-                <span id="ck_status" data-kind="idle">就绪</span>
-            </div>
-
-            <details>
-                <summary><strong>查看本轮计划注入内容</strong></summary>
-                <pre id="ck_prompt_preview" class="ck-prompt-preview"></pre>
-            </details>
-
-            <details>
-                <summary><strong>本轮高相关设定原文</strong></summary>
-                <div id="ck_relevance" class="ck-list"></div>
-            </details>
-
-            <details>
-                <summary><strong>设定内部冲突与歧义</strong></summary>
-                <div id="ck_conflicts" class="ck-list"></div>
-            </details>
-
-            <details>
-                <summary><strong>剧情确认的长期补充</strong></summary>
-                <div id="ck_additions" class="ck-list"></div>
-            </details>
-
-            <details>
-                <summary><strong>后台检查、修改与回滚记录</strong></summary>
-                <div id="ck_history" class="ck-list"></div>
-                <strong>正文纠错与撤销（最近 20 次）</strong>
-                <div id="ck_corrections" class="ck-list"></div>
-                <button id="ck_clear_auto" class="menu_button redWarningBG ck-requires-chat">清空所有自动记录</button>
-            </details>
-
-            <details>
-                <summary><strong>设定版本历史</strong></summary>
-                <div id="ck_revisions" class="ck-list"></div>
-            </details>
-
-            <details>
-                <summary><strong>注入与 API 诊断</strong></summary>
-                <div id="ck_diagnostics" class="ck-diagnostics"></div>
-            </details>
-        </div>
+  <div class="inline-drawer">
+    <div class="inline-drawer-toggle inline-drawer-header">
+      <b>Canon Keeper · 长期设定</b>
+      <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
     </div>
+    <div class="inline-drawer-content">
+     <div class="ck-panel">
+      <div id="ck_no_chat" class="ck-notice is-hidden">请先打开一个角色聊天。</div>
+      <label class="ck-toggle ck-main-toggle"><input id="ck_enabled" class="ck-requires-chat" type="checkbox"><span>每轮注入完整设定</span></label>
+      <label for="ck_memory_text" class="ck-label">我的设定</label>
+      <textarea id="ck_memory_text" class="ck-input ck-requires-chat" rows="10" placeholder="世界观、人物、关系与需要始终遵守的规则……"></textarea>
+      <div class="ck-actions">
+        <button id="ck_save" type="button" class="ck-button ck-primary ck-requires-chat">保存设定</button>
+        <button id="ck_author_open" type="button" class="ck-button ck-requires-chat">补充与润色</button>
+      </div>
+      <div class="ck-help">正文直接携带完整设定。补充润色仅在你点击时运行，预览后决定是否保留。</div>
+      <div id="ck_status" class="ck-status" role="status" aria-live="polite" data-kind="idle">就绪</div>
+
+      <details class="ck-section">
+        <summary>剧情更新</summary>
+        <div class="ck-section-body">
+          <label class="ck-toggle"><input id="ck_auto_update" class="ck-requires-chat" type="checkbox"><span>正文完成后检查冲突与长期变化</span></label>
+          <label class="ck-toggle"><input id="ck_auto_correct" class="ck-requires-chat" type="checkbox"><span>允许最小范围纠正正文错误</span></label>
+          <label class="ck-toggle"><input id="ck_allow_additions" class="ck-requires-chat" type="checkbox"><span>允许严格受限的长期事实新增</span></label>
+          <div class="ck-limit-row"><label for="ck_addition_ratio">补充区上限</label><input id="ck_addition_ratio" class="ck-input ck-requires-chat" type="number" min="5" max="100" step="5"><span>%</span></div>
+          <div class="ck-help">比例相对用户设定字符数。后台检查让位于正文发送，未完成的回复会在生成结束后再检查。</div>
+          <button id="ck_retry" type="button" class="ck-button ck-requires-chat">重查最后回复</button>
+          <details><summary>剧情确认的长期补充</summary><div id="ck_additions" class="ck-list"></div></details>
+        </div>
+      </details>
+
+      <details class="ck-section">
+        <summary>历史与备份</summary>
+        <div class="ck-section-body">
+          <details><summary>检查与修改记录</summary><div id="ck_history" class="ck-list"></div></details>
+          <details><summary>正文纠错与撤销</summary><div id="ck_corrections" class="ck-list"></div></details>
+          <details><summary>设定版本与恢复</summary><div id="ck_revisions" class="ck-list"></div></details>
+          <div class="ck-help">保留最近 20 个设定版本与最近 20 次正文纠错。保存设定会保留已确认补充及来源关联。</div>
+          <div class="ck-actions">
+            <button id="ck_export" type="button" class="ck-button ck-requires-chat">导出备份</button>
+            <label class="ck-button ck-file-button">导入备份<input id="ck_import" class="ck-requires-chat" type="file" accept="application/json,.json"></label>
+          </div>
+          <details class="ck-danger-zone"><summary>清空自动变化</summary><p class="ck-help">撤下全部自动修改和补充；不会撤销已修改的聊天正文。清空前保留快照。</p><button id="ck_clear_auto" type="button" class="ck-button ck-danger ck-requires-chat">清空自动修改与补充</button></details>
+        </div>
+      </details>
+
+      <details class="ck-section">
+        <summary>API 与高级设置</summary>
+        <div class="ck-section-body">
+          <details>
+            <summary>插件副 API</summary>
+            <div class="ck-section-body">
+              <div class="ck-help">未配置时使用主 API。连接并选择模型后，补充润色、审计和冲突检查统一使用副 API；正文仍由酒馆主 API 生成。</div>
+              <label for="ck_aux_url">基础 URL</label><input id="ck_aux_url" class="ck-input" type="url" inputmode="url" placeholder="https://example.com/v1">
+              <label for="ck_aux_key">API 密钥</label><input id="ck_aux_key" class="ck-input" type="password" autocomplete="new-password" placeholder="首次连接或更换密钥时填写">
+              <div class="ck-actions"><button id="ck_aux_connect" type="button" class="ck-button">连接并获取模型</button><button id="ck_aux_clear" type="button" class="ck-button">清除副 API</button></div>
+              <label for="ck_aux_model">模型</label><select id="ck_aux_model" class="ck-input" disabled><option value="">连接后选择模型</option></select>
+              <div id="ck_aux_status" class="ck-help" role="status" data-kind="idle">未配置：使用酒馆主 API</div>
+            </div>
+          </details>
+          <label class="ck-toggle"><input id="ck_conflict_check" class="ck-requires-chat" type="checkbox"><span>保存后检查设定内部矛盾</span></label>
+          <details><summary>内部冲突与歧义</summary><div id="ck_conflicts" class="ck-list"></div></details>
+          <details><summary>注入预览与诊断</summary><div id="ck_tokens" class="ck-help">计划注入文本：0 tokens</div><div id="ck_diagnostics" class="ck-diagnostics"></div><pre id="ck_prompt_preview" class="ck-prompt-preview"></pre></details>
+        </div>
+      </details>
+     </div>
+    </div>
+  </div>
 </div>
+
+<dialog id="ck_author_dialog" aria-labelledby="ck_author_title">
+  <div class="ck-dialog-body">
+    <div class="ck-dialog-header"><h3 id="ck_author_title">补充与润色</h3><button id="ck_author_close" class="ck-button ck-close" type="button" aria-label="关闭并丢弃候选">×</button></div>
+    <p class="ck-help">保留原设定，只补全有依据的空缺。口语化提示会整理进候选稿；不填也可以。</p>
+    <label for="ck_author_hint">补充方向 <span class="ck-help">可选</span></label>
+    <textarea id="ck_author_hint" class="ck-input" rows="3" maxlength="2000" placeholder="例如：想补一点童年背景，原生家庭不好，从小经历打骂。"></textarea>
+    <div id="ck_author_start" class="ck-actions"><button id="ck_author_generate" class="ck-button ck-primary" type="button">按提示生成</button><button id="ck_author_skip" class="ck-button" type="button">不填，直接生成</button></div>
+    <div id="ck_author_status" class="ck-status" role="status" aria-live="polite">生成后先预览，原设定暂不改变。</div>
+    <section id="ck_author_preview" hidden>
+      <label for="ck_author_text">候选设定 <span class="ck-help">可以继续编辑</span></label>
+      <textarea id="ck_author_text" class="ck-input" rows="12"></textarea>
+      <details><summary>补充依据</summary><div id="ck_author_reason" class="ck-explanation"></div></details>
+      <div class="ck-actions"><button id="ck_author_keep" class="ck-button ck-primary" type="button">保留并保存</button><button id="ck_author_retry" class="ck-button" type="button">重新生成</button></div>
+    </section>
+    <button id="ck_author_discard" class="ck-button ck-quiet" type="button">取消，不保留</button>
+  </div>
+</dialog>

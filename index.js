@@ -1,3 +1,4 @@
+import { AUTHORING_SCHEMA, buildAuthoringPrompt, buildAuthoringDraft } from './authoring.js';
 import {
     addRevision,
     parseBackup,
@@ -13,7 +14,6 @@ import {
     normalizeState,
     parseModelJson,
     resolveContextLimit,
-    validateExactExcerpts,
     validateTransaction,
 } from './memory.js';
 import {
@@ -29,12 +29,9 @@ import {
     buildConflictScanPrompt,
     buildChangeDetectionPrompt,
     buildInjectionPrompt,
-    buildRelevantInjection,
-    buildRelevanceSelectionPrompt,
     CHANGE_DETECTION_SCHEMA,
     CONFLICT_SCHEMA,
     FINAL_COMPLIANCE_REMINDER,
-    RELEVANCE_SCHEMA,
 } from './prompts.js';
 
 const MODULE_ID = 'canon_keeper';
@@ -42,7 +39,6 @@ const MODULE_PATH = 'third-party/canon-keeper';
 const STATE_KEY = 'canon_keeper_state';
 const MEMORY_PROMPT_KEY = 'canon_keeper_main_memory';
 const REMINDER_PROMPT_KEY = 'canon_keeper_final_compliance';
-const RELEVANCE_PROMPT_KEY = 'canon_keeper_relevant_excerpts';
 const POSITION_IN_PROMPT = 0;
 const POSITION_IN_CHAT = 1;
 const ROLE_SYSTEM = 0;
@@ -53,16 +49,15 @@ const stateOwners = new WeakMap();
 const drafts = new Map();
 let chatEpoch = 0;
 let pluginRequestDepth = 0;
-let activeController = null;
+const activeRequests = new Map();
+let generationEpoch = 0;
+let authoringSession = null;
 let outgoingDiagnostic = null;
 let generationActive = false;
 let drainTimer = null;
 let tokenDisplaySerial = 0;
-let analysisRunning = false;
-let preflightRunning = false;
 let workQueue = Promise.resolve();
 let uiReady = false;
-let auxModels = [];
 const structuredOutputSupport = new Map();
 
 function context() {
@@ -88,13 +83,14 @@ function scopeIsCurrent(scope) {
         && scope.metadata === ctx.chatMetadata && scope.key === chatKey(ctx);
 }
 
-function getState({ create = true } = {}) {
+function getState({ create = true, readOnly = false } = {}) {
     const ctx = context();
     if (!hasOpenChat(ctx)) return null;
     const raw = ctx.chatMetadata?.[STATE_KEY];
     if (!raw && !create) return null;
     // Reads never replace live state. A detached draft is committed only if its version is current.
-    const state = normalizeState(structuredClone(raw ?? createEmptyState()));
+    const state = normalizeState(readOnly ? raw : structuredClone(raw ?? createEmptyState()));
+    if (readOnly) return state;
     stateOwners.set(state, { scope: captureScope(), serial: Number(raw?.serial) || 0 });
     return state;
 }
@@ -117,34 +113,25 @@ async function saveState(state) {
     return stateIsCurrent(state);
 }
 
-function getMaterialized(state = getState()) {
+function getMaterialized(state = getState({ readOnly: true })) {
     if (!state) return { userText: '', additions: [], appliedTransactionIds: [], skipped: [] };
     return materializeState(state, getActiveAssistantFingerprints(context().chat));
 }
 
 function refreshInjection() {
     const ctx = context();
-    const state = getState({ create: false });
+    const state = getState({ create: false, readOnly: true });
     const effective = state ? formatEffectiveMemory(getMaterialized(state)) : '';
     const memoryPrompt = state?.enabled && effective ? buildInjectionPrompt(effective) : '';
-    const latestUser = [...(ctx.chat ?? [])].reverse().find(message => message?.is_user);
-    const relevanceIsCurrent = Boolean(memoryPrompt
-        && state?.relevance?.memoryHash === hashText(effective)
-        && state.relevance.sourceFingerprint === messageFingerprint(latestUser)
-        && state.relevance.storyHash === storyHash(ctx.chat)
-        && state.preflightEnabled);
-    const relevancePrompt = relevanceIsCurrent
-        ? buildRelevantInjection(validateExactExcerpts(effective, state.relevance.excerpts))
-        : '';
     const reminderPrompt = memoryPrompt ? FINAL_COMPLIANCE_REMINDER : '';
 
     // 完整设定进入主提示区，覆盖对 system 消息位置处理不同的 API。
     ctx.setExtensionPrompt(MEMORY_PROMPT_KEY, memoryPrompt, POSITION_IN_PROMPT, INJECTION_DEPTH, false, ROLE_SYSTEM);
-    // 只注入从设定逐字验证过的本轮相关原文，不接受模型改写后的摘要。
-    ctx.setExtensionPrompt(RELEVANCE_PROMPT_KEY, relevancePrompt, POSITION_IN_CHAT, INJECTION_DEPTH, false, ROLE_SYSTEM);
+    // Clear any excerpt prompt left by an older version during hot reload.
+    ctx.setExtensionPrompt('canon_keeper_relevant_excerpts', '', POSITION_IN_CHAT, INJECTION_DEPTH, false, ROLE_SYSTEM);
     // 简短核对规则放在聊天最末端，避免长设定导致开头指令失去注意力。
     ctx.setExtensionPrompt(REMINDER_PROMPT_KEY, reminderPrompt, POSITION_IN_CHAT, INJECTION_DEPTH, false, ROLE_SYSTEM);
-    return memoryPrompt ? [memoryPrompt, relevancePrompt, reminderPrompt].filter(Boolean).join('\n\n') : '';
+    return memoryPrompt ? [memoryPrompt, reminderPrompt].filter(Boolean).join('\n\n') : '';
 }
 
 function setStatus(text, kind = 'idle') {
@@ -202,27 +189,6 @@ function formatTime(value) {
     return Number.isFinite(date.getTime()) ? date.toLocaleString() : '未知时间';
 }
 
-function renderRelevance(state) {
-    const container = document.querySelector('#ck_relevance');
-    if (!container) return;
-    const excerpts = validateExactExcerpts(
-        formatEffectiveMemory(getMaterialized(state)),
-        state.relevance?.excerpts,
-    );
-    if (!excerpts.length) {
-        container.innerHTML = '<div class="ck-empty">尚未生成本轮相关原文，下一次正文生成前会自动检索。</div>';
-        return;
-    }
-    const excerptHtml = excerpts
-        .map(value => `<blockquote>${escapeHtml(value)}</blockquote>`)
-        .join('');
-    const meta = `<div class="ck-history-note">${escapeHtml(state.relevance?.summary || '已通过逐字校验')} · ${escapeHtml(state.relevance?.route === 'aux' ? '独立 API' : '主 API')} · ${escapeHtml(formatTime(state.relevance?.at))}</div>`;
-    const raw = state.relevance?.rawOutput
-        ? `<details class="ck-raw"><summary>查看检索原始输出</summary><pre>${escapeHtml(state.relevance.rawOutput)}</pre></details>`
-        : '';
-    container.innerHTML = `${meta}${excerptHtml}${raw}`;
-}
-
 function renderConflictReport(state) {
     const container = document.querySelector('#ck_conflicts');
     if (!container) return;
@@ -258,7 +224,7 @@ function renderRevisions(state) {
         <div class="ck-revision">
             <div><strong>${escapeHtml(revision.kind === 'auto_change' ? '自动变化后' : revision.kind === 'manual_save' ? '手动保存' : '历史快照')}</strong> · ${escapeHtml(formatTime(revision.at))}</div>
             ${revision.note ? `<small>${escapeHtml(revision.note)}</small>` : ''}
-            <button class="menu_button ck-restore-revision" data-revision-id="${escapeHtml(revision.id)}">${revision.snapshot ? '恢复完整设定状态' : '旧版文字恢复（无来源账本）'}</button>
+            <button class="ck-button ck-restore-revision" data-revision-id="${escapeHtml(revision.id)}">${revision.snapshot ? '恢复完整设定状态' : '旧版文字恢复（无来源账本）'}</button>
         </div>`).join('');
 }
 
@@ -289,12 +255,10 @@ function renderApiSettings() {
 function renderDiagnostics(state) {
     const container = document.querySelector('#ck_diagnostics');
     if (!container) return;
-    const relevanceCount = Array.isArray(state.relevance?.excerpts) ? state.relevance.excerpts.length : 0;
     const last = state.analyzed[state.analyzed.length - 1];
     container.innerHTML = `
         <div>插件 AI：${escapeHtml(activeApiLabel())}</div>
         <div>完整设定：主提示区 · system</div>
-        <div>相关原文：聊天末端 · system · ${relevanceCount} 段</div>
         <div>最终核对：聊天末端 · system</div>
         <div>最近后台结果：${escapeHtml(last ? analysisLabel(last.outcome) : '暂无')}</div>`;
 }
@@ -346,7 +310,7 @@ function renderHistory(state, materialized) {
         const skipped = transaction && materialized.skipped.find(item => item.transactionId === transaction.id);
         const lifecycle = transaction ? ` · ${isActive ? '生效中' : skipped ? '依赖变化或原文不再匹配，待重查' : '已随消息撤回'}` : '';
         const retry = getActiveAssistantFingerprints(context().chat).has(analysis.fingerprint)
-            ? `<button class="menu_button ck-retry-message" data-fingerprint="${escapeHtml(analysis.fingerprint)}">重查此回复</button>` : '';
+            ? `<button class="ck-button ck-retry-message" data-fingerprint="${escapeHtml(analysis.fingerprint)}">重查此回复</button>` : '';
         return `<div class="ck-history-item ${isActive ? 'is-active' : 'is-inactive'}" data-outcome="${escapeHtml(analysis.outcome)}">
             <div><strong>${escapeHtml(analysisLabel(analysis.outcome))}</strong>${position}${lifecycle}</div>
             ${operationText ? `<div>${operationText}</div>` : ''}
@@ -358,7 +322,7 @@ function renderHistory(state, materialized) {
 async function renderState() {
     if (!uiReady) return;
     renderApiSettings();
-    const state = hasOpenChat() ? getState() : null;
+    const state = hasOpenChat() ? getState({ readOnly: true }) : null;
     const textarea = document.querySelector('#ck_memory_text');
     const controls = document.querySelectorAll('.ck-requires-chat');
     controls.forEach(element => { element.disabled = !state; });
@@ -367,7 +331,6 @@ async function renderState() {
         if (textarea) textarea.value = '';
         renderAdditions({ additions: [] });
         document.querySelector('#ck_history').innerHTML = '<div class="ck-empty">请先打开一个聊天</div>';
-        document.querySelector('#ck_relevance').innerHTML = '<div class="ck-empty">请先打开一个聊天</div>';
         document.querySelector('#ck_conflicts').innerHTML = '<div class="ck-empty">请先打开一个聊天</div>';
         document.querySelector('#ck_revisions').innerHTML = '<div class="ck-empty">请先打开一个聊天</div>';
         document.querySelector('#ck_corrections').innerHTML = '';
@@ -383,13 +346,11 @@ async function renderState() {
     if (textarea) textarea.value = drafts.get(chatKey()) ?? materialized.userText;
     document.querySelector('#ck_enabled').checked = state.enabled;
     document.querySelector('#ck_auto_update').checked = state.autoUpdate;
-    document.querySelector('#ck_preflight_enabled').checked = state.preflightEnabled;
     document.querySelector('#ck_auto_correct').checked = state.autoCorrect;
     document.querySelector('#ck_conflict_check').checked = state.conflictCheck;
     document.querySelector('#ck_allow_additions').checked = state.allowAdditions;
     document.querySelector('#ck_addition_ratio').value = Math.round(state.additionRatio * 100);
     renderAdditions(materialized);
-    renderRelevance(state);
     renderConflictReport(state);
     renderRevisions(state);
     renderHistory(state, materialized);
@@ -424,7 +385,7 @@ function renderCorrections(state) {
         <details><summary>查看正文改动</summary><pre>${escapeHtml(item.before)}
 →
 ${escapeHtml(item.after)}</pre></details>
-        <button class="menu_button ck-undo-correction" data-id="${escapeHtml(item.id)}" ${item.undone ? 'disabled' : ''}>${item.undone ? '已撤销' : '撤销此纠错'}</button>
+        <button class="ck-button ck-undo-correction" data-id="${escapeHtml(item.id)}" ${item.undone ? 'disabled' : ''}>${item.undone ? '已撤销' : '撤销此纠错'}</button>
     </div>`).join('') || '<div class="ck-empty">暂无正文纠错</div>';
 }
 
@@ -463,10 +424,6 @@ function isValidAuditDecision(parsed) {
     return true;
 }
 
-function isValidRelevanceDecision(parsed) {
-    return Boolean(parsed && Array.isArray(parsed.excerpts));
-}
-
 function isValidConflictDecision(parsed) {
     return Boolean(parsed && Array.isArray(parsed.conflicts) && Array.isArray(parsed.ambiguities));
 }
@@ -475,14 +432,19 @@ function connectionKey(ctx, schema, settings = getGlobalSettings(ctx)) {
     return `${hasAuxApi(settings) ? `${settings.auxApi.url}:${settings.auxApi.model}:${settings.auxApi.secretId}` : `${ctx.mainApi}:${ctx.getChatCompletionModel?.() ?? ''}`}:${schema?.name ?? 'plain'}`;
 }
 
-async function requestJsonDecision({ ctx = context(), prompt, schema, maxTokens, validator }) {
+async function requestJsonDecision({ ctx = context(), prompt, schema, maxTokens, validator, purpose = 'background', signal }) {
     const settingsSnapshot = structuredClone(getGlobalSettings(ctx));
     const key = connectionKey(ctx, schema, settingsSnapshot);
     const controller = new AbortController();
-    activeController = controller;
+    const cancel = () => controller.abort(signal.reason);
+    signal?.addEventListener('abort', cancel, { once: true });
+    if (signal?.aborted) cancel();
+    activeRequests.set(controller, purpose);
     pluginRequestDepth++;
-    const request = jsonSchema => requestPluginCompletion({ ctx, prompt, maxTokens, jsonSchema,
-        settingsSnapshot, signal: controller.signal });
+    const request = jsonSchema => {
+        controller.signal.throwIfAborted();
+        return requestPluginCompletion({ ctx, prompt, maxTokens, jsonSchema, settingsSnapshot, signal: controller.signal });
+    };
     try {
         const mayUseSchema = structuredOutputSupport.get(key) !== false;
         if (mayUseSchema) {
@@ -503,79 +465,14 @@ async function requestJsonDecision({ ctx = context(), prompt, schema, maxTokens,
         return { ...result, parsed: validator(parsed) ? parsed : null, usedFallback: mayUseSchema };
     } finally {
         pluginRequestDepth--;
-        if (activeController === controller) activeController = null;
-    }
-}
-
-function recentStoryContext(limit = 6) {
-    return (context().chat ?? [])
-        .filter(message => message && !message.is_system)
-        .slice(-limit)
-        .map(message => `${message.is_user ? '用户' : '正文'}：${String(message.mes ?? '')}`)
-        .join('\n\n')
-        .slice(-8000);
-}
-
-async function prepareRelevantExcerpts(generationType, _options = {}, isDryRun = false) {
-    if (isDryRun || ['quiet', 'impersonate'].includes(generationType) || preflightRunning) return;
-    const state = getState({ create: false });
-    if (!state?.enabled || !state.preflightEnabled || !state.baselineText.trim()) return;
-    const ctx = context();
-    const latestUser = [...(ctx.chat ?? [])].reverse().find(message => message?.is_user);
-
-    const memoryText = formatEffectiveMemory(getMaterialized(state));
-    const sourceFingerprint = messageFingerprint(latestUser);
-    const memoryHash = hashText(memoryText);
-    const inputHash = storyHash(ctx.chat);
-    if (state.relevance?.sourceFingerprint === sourceFingerprint && state.relevance?.memoryHash === memoryHash && state.relevance?.storyHash === inputHash) {
-        refreshInjection();
-        return;
-    }
-
-    preflightRunning = true;
-    setStatus('正在生成前检索本轮相关设定原文…', 'busy');
-    try {
-        const result = await requestJsonDecision({
-            ctx,
-            prompt: buildRelevanceSelectionPrompt({
-                memoryText,
-                userMessage: latestUser?.mes ?? '',
-                recentContext: recentStoryContext(),
-            }),
-            schema: RELEVANCE_SCHEMA,
-            maxTokens: 1800,
-            validator: isValidRelevanceDecision,
-        });
-        if (!stateIsCurrent(state) || storyHash() !== inputHash) return;
-        if (!result.parsed) throw new Error('检索输出格式无效');
-        const excerpts = validateExactExcerpts(memoryText, result.parsed.excerpts);
-        state.relevance = {
-            sourceFingerprint,
-            memoryHash,
-            storyHash: inputHash,
-            excerpts,
-            summary: String(result.parsed?.summary ?? '').slice(0, 500),
-            rawOutput: String(result.raw ?? '').slice(0, 16000),
-            route: result.route,
-            at: Date.now(),
-        };
-        if (!await saveState(state)) return;
-        refreshInjection();
-        setStatus(`生成前检索完成：已加强 ${excerpts.length} 段相关原文`, 'ok');
-    } catch (error) {
-        console.warn(`[${MODULE_ID}] relevance preflight failed`, error);
-        if (!stateIsCurrent(state)) return;
-        state.relevance = null;
-        if (!await saveState(state)) return;
-        refreshInjection();
-        setStatus(`相关原文检索失败，仍会注入完整设定：${error.message}`, 'warning');
-    } finally {
-        preflightRunning = false;
-        void renderState();
+        activeRequests.delete(controller);
+        signal?.removeEventListener('abort', cancel);
     }
 }
 
 async function analyzeAssistantMessage(index, { force = false, expectedFingerprint = null } = {}) {
+    if (generationActive) { if (force) setStatus('正文生成中，请结束后再手动重查', 'warning'); return; }
+    const auditEpoch = generationEpoch;
     const ctx = context();
     const state = getState({ create: false });
     const message = ctx.chat?.[index];
@@ -586,7 +483,7 @@ async function analyzeAssistantMessage(index, { force = false, expectedFingerpri
     if (expectedFingerprint && expectedFingerprint !== originalFingerprint) return;
     if (!force && alreadyAnalyzed(state, originalFingerprint)) return;
     const inputHash = storyHash(ctx.chat.slice(0, index + 1));
-    const currentInput = () => stateIsCurrent(state) && context().chat[index] === message
+    const currentInput = () => !generationActive && auditEpoch === generationEpoch && stateIsCurrent(state) && context().chat[index] === message
         && storyHash(context().chat.slice(0, index + 1)) === inputHash;
     const beforeActive = getActiveAssistantFingerprints(ctx.chat.slice(0, index));
     const auditState = structuredClone(state);
@@ -594,7 +491,6 @@ async function analyzeAssistantMessage(index, { force = false, expectedFingerpri
     const priorTransactions = state.transactions.filter(tx => tx.sourceFingerprint === originalFingerprint);
     if (force) state.analyzed = state.analyzed.filter(item => item.fingerprint !== originalFingerprint);
 
-    analysisRunning = true;
     setStatus('正在后台检查长期设定变化…', 'busy');
     try {
         const memoryText = formatEffectiveMemory(materializeState(auditState, beforeActive));
@@ -669,7 +565,6 @@ async function analyzeAssistantMessage(index, { force = false, expectedFingerpri
                 state.transactions.push(transaction);
                 state.transactions.sort((a, b) => Number(a.sourceIndex ?? 0) - Number(b.sourceIndex ?? 0));
             }
-            state.relevance = null;
             addRevision(state, formatEffectiveMemory(getMaterialized(state)), {
                 kind: 'auto_change', note: transaction ? transaction.operations.map(summarizeOperation).join('；') : '审计确认无长期变化',
                 sourceFingerprint: finalFingerprint,
@@ -698,7 +593,6 @@ async function analyzeAssistantMessage(index, { force = false, expectedFingerpri
         if (!await saveState(state)) return;
         setStatus(`后台请求失败；设定没有变化：${error.message}`, 'warning');
     } finally {
-        analysisRunning = false;
         await renderState();
     }
 }
@@ -731,6 +625,7 @@ function sanitizeConflictReport(memoryText, parsed, raw, route) {
 }
 
 async function scanSavedCanonForConflicts(state) {
+    if (generationActive) return false;
     if (!state.conflictCheck || !state.baselineText.trim()) {
         state.conflictReport = null;
         return;
@@ -746,6 +641,7 @@ async function scanSavedCanonForConflicts(state) {
     if (!stateIsCurrent(state)) return;
     if (!result.parsed) throw new Error('冲突检查没有返回有效格式');
     state.conflictReport = sanitizeConflictReport(state.baselineText, result.parsed, result.raw, result.route);
+    return true;
 }
 
 async function reconcileAfterChatMutation() {
@@ -763,11 +659,133 @@ function downloadJson(filename, payload) {
     URL.revokeObjectURL(url);
 }
 
+function currentEditorText() {
+    return drafts.get(chatKey()) ?? getMaterialized().userText;
+}
+
+function authoringIsCurrent(session) {
+    return authoringSession === session && scopeIsCurrent(session.scope)
+        && currentEditorText() === session.source
+        && hashText(formatEffectiveMemory(getMaterialized())) === session.memoryHash;
+}
+
+function authoringStatus(text, kind = 'idle') {
+    const target = document.querySelector('#ck_author_status');
+    target.textContent = text;
+    target.dataset.kind = kind;
+}
+
+function setAuthoringBusy(busy) {
+    for (const id of ['generate', 'skip', 'retry', 'keep']) document.querySelector(`#ck_author_${id}`).disabled = busy;
+    document.querySelector('#ck_author_text').readOnly = busy;
+}
+
+function discardAuthoring() {
+    const session = authoringSession;
+    authoringSession = null;
+    session?.controller?.abort();
+    const dialog = document.querySelector('#ck_author_dialog');
+    if (!dialog) return;
+    if (dialog.open) dialog.close();
+    for (const id of ['hint', 'text']) document.querySelector(`#ck_author_${id}`).value = '';
+    document.querySelector('#ck_author_reason').textContent = '';
+    document.querySelector('#ck_author_preview').hidden = true;
+    document.querySelector('#ck_author_start').hidden = false;
+    setAuthoringBusy(false);
+}
+
+function openAuthoring() {
+    if (!hasOpenChat()) return;
+    const source = currentEditorText();
+    if (!source.trim()) { setStatus('请先输入一段原设定，再点击补充与润色', 'warning'); return; }
+    discardAuthoring();
+    authoringSession = { scope: captureScope(), source,
+        memoryHash: hashText(formatEffectiveMemory(getMaterialized())),
+        established: getMaterialized().additions.map(item => item.text).join('\n'), controller: null };
+    authoringStatus('生成后先预览，原设定暂不改变。');
+    document.querySelector('#ck_author_dialog').showModal();
+    document.querySelector('#ck_author_hint').focus();
+}
+
+async function generateAuthoring(skipHint = false) {
+    const session = authoringSession;
+    if (!session || session.controller) return;
+    if (!authoringIsCurrent(session)) { authoringStatus('原设定或当前聊天已变化，请关闭后重新打开。', 'warning'); return; }
+    const hint = skipHint ? '' : document.querySelector('#ck_author_hint').value.trim();
+    if (skipHint) document.querySelector('#ck_author_hint').value = '';
+    session.controller = new AbortController();
+    setAuthoringBusy(true);
+    authoringStatus('正在生成候选稿，原设定保持原样；可随时取消。', 'busy');
+    try {
+        const result = await requestJsonDecision({
+            prompt: buildAuthoringPrompt({ source: session.source, hint, established: session.established }),
+            schema: AUTHORING_SCHEMA, maxTokens: 2000, purpose: 'authoring', signal: session.controller.signal,
+            validator: parsed => Boolean(parsed && Array.isArray(parsed.edits) && Array.isArray(parsed.additions)),
+        });
+        if (!authoringIsCurrent(session)) return;
+        const draft = buildAuthoringDraft(session.source, hint, result.parsed);
+        document.querySelector('#ck_author_text').value = draft.text;
+        document.querySelector('#ck_author_reason').textContent = draft.explanation;
+        document.querySelector('#ck_author_preview').hidden = false;
+        document.querySelector('#ck_author_start').hidden = true;
+        authoringStatus(draft.text === session.source ? '没有找到足够依据补充。你仍可编辑文本，或修改提示重新生成。' : '请检查候选稿。保留才会保存，不满意可改提示后重新生成。', 'ok');
+    } catch (error) {
+        if (authoringSession === session) authoringStatus(`生成未完成：${error.message}。原设定未改变。`, 'warning');
+    } finally {
+        session.controller = null;
+        if (authoringSession === session) {
+            setAuthoringBusy(false);
+            if (!authoringIsCurrent(session)) {
+                document.querySelector('#ck_author_keep').disabled = true;
+                authoringStatus('原设定已变化，候选不会覆盖它。请关闭后重新打开。', 'warning');
+            }
+        }
+    }
+}
+
+async function keepAuthoring() {
+    const session = authoringSession;
+    if (!session || session.controller || document.querySelector('#ck_author_preview').hidden) return;
+    if (!authoringIsCurrent(session)) { authoringStatus('原设定已变化，请关闭后重新生成。', 'warning'); return; }
+    const text = document.querySelector('#ck_author_text').value;
+    if (!text.trim()) { authoringStatus('候选文本不能为空。', 'warning'); return; }
+    // Acceptance is the only persistence point. No audit log or version is created for discarded drafts.
+    const state = getState();
+    addRevision(state, formatEffectiveMemory(getMaterialized(state)), { kind: 'snapshot', note: '保留补充润色前' });
+    rebaseState(state, text, getActiveAssistantFingerprints(context().chat));
+    state.analyzed = [...getActiveAssistantFingerprints(context().chat)]
+        .map(fingerprint => ({ fingerprint, outcome: 'baseline', note: '用户保留补充润色时已存在', at: Date.now() }));
+    addRevision(state, formatEffectiveMemory(getMaterialized(state)), { kind: 'manual_save', note: '用户确认的补充润色' });
+    setAuthoringBusy(true);
+    let saved;
+    try { saved = await saveState(state); } catch (error) {
+        if (authoringSession === session) { setAuthoringBusy(false); authoringStatus(`保存失败：${error.message}`, 'warning'); }
+        return;
+    }
+    if (!saved || authoringSession !== session) {
+        if (authoringSession === session) { setAuthoringBusy(false); authoringStatus('保存期间设定已变化，请检查当前设定。', 'warning'); }
+        return;
+    }
+    drafts.delete(chatKey());
+    discardAuthoring();
+    refreshInjection();
+    setStatus('已保留并保存，下一轮将使用完整新设定。', 'ok');
+    await renderState();
+}
+
 async function bindUi() {
     const ctx = context();
     const html = await ctx.renderExtensionTemplateAsync(MODULE_PATH, 'settings');
     document.querySelector('#extensions_settings2')?.insertAdjacentHTML('beforeend', html);
     uiReady = true;
+    document.querySelector('#ck_author_open').addEventListener('click', openAuthoring);
+    document.querySelector('#ck_author_generate').addEventListener('click', () => { void generateAuthoring(); });
+    document.querySelector('#ck_author_skip').addEventListener('click', () => { void generateAuthoring(true); });
+    document.querySelector('#ck_author_retry').addEventListener('click', () => { void generateAuthoring(); });
+    document.querySelector('#ck_author_keep').addEventListener('click', () => { void keepAuthoring(); });
+    for (const id of ['close', 'discard']) document.querySelector(`#ck_author_${id}`).addEventListener('click', discardAuthoring);
+    document.querySelector('#ck_author_dialog').addEventListener('cancel', event => { event.preventDefault(); discardAuthoring(); });
+    document.querySelector('#ck_author_dialog').addEventListener('close', () => { if (authoringSession) discardAuthoring(); });
 
     // 酒馆为 Chat Completion 单独保存上下文上限。设置变化时立即刷新，
     // 避免百分比停留在打开插件时的旧值。
@@ -787,7 +805,7 @@ async function bindUi() {
         apiStatus.textContent = '正在安全保存密钥并获取模型列表…';
         apiStatus.dataset.kind = 'busy';
         try {
-            auxModels = await connectAuxApi({
+            await connectAuxApi({
                 ctx: context(),
                 url: document.querySelector('#ck_aux_url').value,
                 apiKey: document.querySelector('#ck_aux_key').value,
@@ -811,7 +829,6 @@ async function bindUi() {
 
     document.querySelector('#ck_aux_clear')?.addEventListener('click', () => enqueue(async () => {
         await clearAuxApi(context());
-        auxModels = [];
         document.querySelector('#ck_aux_key').value = '';
         renderApiSettings();
         const state = getState({ create: false });
@@ -837,10 +854,11 @@ async function bindUi() {
             if (drafts.get(key) === text) drafts.delete(key);
             refreshInjection();
             try {
-                await scanSavedCanonForConflicts(state);
+                const checked = await scanSavedCanonForConflicts(state);
                 if (!await saveState(state)) return;
                 const count = (state.conflictReport?.conflicts?.length ?? 0) + (state.conflictReport?.ambiguities?.length ?? 0);
-                setStatus(state.conflictCheck ? `设定已保存；发现 ${count} 项问题` : '设定已保存；内部检查已关闭', count ? 'warning' : 'ok');
+                setStatus(!state.conflictCheck ? '设定已保存；内部检查已关闭'
+                    : checked ? `设定已保存；发现 ${count} 项问题` : '设定已保存；内部检查暂未执行', checked && count ? 'warning' : 'ok');
             } catch (error) {
                 if (stateIsCurrent(state)) setStatus(`设定已保存，但冲突检查失败：${error.message}`, 'warning');
             }
@@ -851,7 +869,6 @@ async function bindUi() {
     for (const [selector, key] of [
         ['#ck_enabled', 'enabled'],
         ['#ck_auto_update', 'autoUpdate'],
-        ['#ck_preflight_enabled', 'preflightEnabled'],
         ['#ck_auto_correct', 'autoCorrect'],
         ['#ck_conflict_check', 'conflictCheck'],
         ['#ck_allow_additions', 'allowAdditions'],
@@ -862,7 +879,6 @@ async function bindUi() {
             const state = getState();
             if (!state) return;
             state[key] = checked;
-            if (key === 'preflightEnabled') state.relevance = null;
             if (!await saveState(state)) return;
             await renderState();
             });
@@ -977,7 +993,6 @@ async function bindUi() {
             if (entry.baselineHash === hashText(state.baselineText)) state.transactions.push(...(entry.priorTransactions ?? []));
             state.transactions.sort((a, b) => Number(a.sourceIndex ?? 0) - Number(b.sourceIndex ?? 0));
             entry.undone = true;
-            state.relevance = null;
             recordAnalysis(state, messageFingerprint(message), 'undone', '用户撤销纠错；不会立即自动重改', index);
             ctx.updateMessageBlock(index, message);
             if (!await saveState(state)) return;
@@ -988,16 +1003,14 @@ async function bindUi() {
     await renderState();
 }
 
-// Called after the new user message is stored and before the final prompt is assembled.
-globalThis.canonKeeperInterceptor = async (_chat, _contextSize, abort, type) => {
-    if (['quiet', 'impersonate'].includes(type)) return;
-    const scope = captureScope();
-    await enqueue(async () => {
-        refreshInjection();
-        await prepareRelevantExcerpts(type);
-    }, scope);
-    if (!scopeIsCurrent(scope)) abort(true);
-};
+// Synchronous only: no model request, queue, token count or storage wait on the send path.
+globalThis.canonKeeperInject = () => { refreshInjection(); };
+
+function cancelBackgroundRequests() {
+    for (const [controller, purpose] of activeRequests) {
+        if (purpose === 'background') controller.abort(new Error('正文生成优先，已暂停后台检查'));
+    }
+}
 
 function registerEvents() {
     const ctx = context();
@@ -1013,13 +1026,27 @@ function registerEvents() {
                 const fingerprint = messageFingerprint(message);
                 enqueue(async () => {
                     const index = context().chat.indexOf(message);
-                    if (index >= 0) await analyzeAssistantMessage(index, { expectedFingerprint: fingerprint });
+                    if (index < 0) return;
+                    if (generationActive) { pendingAssistants.set(message, pending); return; }
+                    const epoch = generationEpoch;
+                    await analyzeAssistantMessage(index, { expectedFingerprint: fingerprint });
+                    if (scopeIsCurrent(pending.scope) && epoch !== generationEpoch
+                        && messageFingerprint(message) === fingerprint
+                        && !alreadyAnalyzed(getState({ readOnly: true }) ?? { analyzed: [] }, fingerprint)) {
+                        pendingAssistants.set(message, pending);
+                        if (!generationActive) drain();
+                    }
                 }, pending.scope);
             }
         }, 0);
     };
     on(events.GENERATION_STARTED, type => {
-        if (!['quiet', 'impersonate'].includes(type)) generationActive = true;
+        if (!['quiet', 'impersonate'].includes(type)) {
+            generationActive = true;
+            generationEpoch++;
+            cancelBackgroundRequests();
+            refreshInjection();
+        }
     });
     on(events.CHARACTER_MESSAGE_RENDERED, (index, type) => {
         if (type === 'first_message') return;
@@ -1035,7 +1062,8 @@ function registerEvents() {
     }
     on(events.CHAT_CHANGED, () => {
         chatEpoch++;
-        activeController?.abort();
+        for (const controller of activeRequests.keys()) controller.abort();
+        discardAuthoring();
         pendingAssistants.clear();
         generationActive = false;
         clearTimeout(drainTimer);
