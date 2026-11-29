@@ -1,10 +1,10 @@
 {
-  "display_name": "Canon Keeper 动态长期设定",
+  "display_name": "Canon Keeper · 长期设定",
   "loading_order": 10,
   "js": "index.js",
   "css": "style.css",
   "author": "POIOZJY",
-  "version": "2.2.0",
+  "version": "3.0.0",
   "homePage": "https://github.com/POIOZJY/canon-keeper",
   "auto_update": true,
   "generate_interceptor": "canonKeeperInject"
