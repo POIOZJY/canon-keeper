@@ -2,7 +2,9 @@ const TEXT_KEY = 'canon_keeper_text';
 const LEGACY_KEY = 'canon_keeper_state';
 const PROMPT_KEY = 'canon_keeper_main_memory';
 const IN_PROMPT = 0;
+const READING_RULE = '开始写回复前，必须从头到尾逐句读完整份长期设定，理解每项事实及其相互关系。仔细核实身份、关系、地点、状态、数字、否定、时间、范围、条件和例外，保留每条设定的原意。';
 const REFERENCE_RULE = '请把长期设定作为背景参考，当它和当前对话中已确立的事实或剧情进展冲突时，以当前对话为准，冲突的旧设定可作为过去的背景，其余仍适用的设定继续参考。';
+const REVIEW_RULE = '输出前必须重新对照原文，逐项核对本轮回复并修正遗漏、误读和矛盾。准确落实至少 95% 的本轮相关且仍适用的设定细节，所有会改变剧情含义或结果的细节都必须落实。未涉及的设定继续作为后续剧情的背景。核对在内部完成，让设定自然体现在回复中。';
 
 function chatKey({ chatId, groupId, characterId, characters }) {
     if (!chatId) return null;
@@ -26,7 +28,7 @@ function refreshPrompt() {
     const ctx = SillyTavern.getContext();
     const { text, enabled } = readCanon(ctx.chatMetadata);
     const prompt = chatKey(ctx) && enabled && text.trim()
-        ? `【本聊天的长期设定】\n${text}\n\n【参考规则】${REFERENCE_RULE}`
+        ? `【阅读要求】${READING_RULE}\n\n【本聊天的长期设定】\n${text}\n\n【参考规则】${REFERENCE_RULE}\n\n【输出前核对】${REVIEW_RULE}`
         : '';
     ctx.setExtensionPrompt(PROMPT_KEY, prompt, IN_PROMPT, 0);
 }

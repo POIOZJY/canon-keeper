@@ -68,14 +68,21 @@ test('同一角色卡的两条聊天分别保存并注入各自的设定', async
     const h = await setup();
     const first = {};
     const second = {};
+    const canon = '第一条：角色最初住在北城。\n背景保留 $& 与换行。';
     await h.open('A', first);
-    h.edit('第一条：角色最初住在北城。\n背景保留 $& 与换行。');
+    h.edit(canon);
     await h.save.click();
     const [key, prompt, position] = h.generate();
     assert.equal(key, 'canon_keeper_main_memory');
     assert.equal(position, 0);
-    assert.match(prompt, /角色最初住在北城。\n背景保留 \$& 与换行。/);
-    assert.match(prompt, /以当前对话为准.*其余仍适用的设定继续参考/);
+    const [reading, original, reference, review] = prompt.split('\n\n');
+    assert.match(reading, /必须从头到尾逐句读完整份长期设定/);
+    assert.match(reading, /否定、时间、范围、条件和例外/);
+    assert.equal(original, `【本聊天的长期设定】\n${canon}`);
+    assert.match(reference, /以当前对话为准.*其余仍适用的设定继续参考/);
+    assert.match(review, /重新对照原文.*逐项核对/);
+    assert.match(review, /至少 95% 的本轮相关且仍适用的设定细节/);
+    assert.match(review, /所有会改变剧情含义或结果的细节都必须落实/);
 
     await h.open('B', second);
     assert.equal(h.editor.value, '');
